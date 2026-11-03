@@ -11,15 +11,15 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
-import { Route as AuthRouteImport } from './routes/auth'
+import { Route as SignedOutRouteImport } from './routes/signed-out'
 import { Route as AuthenticatedAdminRouteImport } from './routes/_authenticated/admin'
 import { Route as AuthenticatedCallbacksRouteImport } from './routes/_authenticated/callbacks'
 import { Route as AuthenticatedDashboardRouteImport } from './routes/_authenticated/dashboard'
+import { Route as AuthenticatedMyCallsRouteImport } from './routes/_authenticated/my-calls'
 import { Route as AuthenticatedPeopleRouteImport } from './routes/_authenticated/people'
 import { Route as AuthenticatedReportsRouteImport } from './routes/_authenticated/reports'
 import { Route as AuthenticatedEventsIndexRouteImport } from './routes/_authenticated/events.index'
 import { Route as AuthenticatedEventsEventIdRouteImport } from './routes/_authenticated/events.$eventId'
-import { Route as ApiPublicHooksSyncSheetsRouteImport } from './routes/api/public/hooks/sync-sheets'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -30,9 +30,9 @@ const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
   id: '/_authenticated',
   getParentRoute: () => rootRouteImport,
 } as any)
-const AuthRoute = AuthRouteImport.update({
-  id: '/auth',
-  path: '/auth',
+const SignedOutRoute = SignedOutRouteImport.update({
+  id: '/signed-out',
+  path: '/signed-out',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthenticatedAdminRoute = AuthenticatedAdminRouteImport.update({
@@ -48,6 +48,11 @@ const AuthenticatedCallbacksRoute = AuthenticatedCallbacksRouteImport.update({
 const AuthenticatedDashboardRoute = AuthenticatedDashboardRouteImport.update({
   id: '/dashboard',
   path: '/dashboard',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedMyCallsRoute = AuthenticatedMyCallsRouteImport.update({
+  id: '/my-calls',
+  path: '/my-calls',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedPeopleRoute = AuthenticatedPeopleRouteImport.update({
@@ -72,96 +77,89 @@ const AuthenticatedEventsEventIdRoute =
     path: '/events/$eventId',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
-const ApiPublicHooksSyncSheetsRoute =
-  ApiPublicHooksSyncSheetsRouteImport.update({
-    id: '/api/public/hooks/sync-sheets',
-    path: '/api/public/hooks/sync-sheets',
-    getParentRoute: () => rootRouteImport,
-  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
-  '/auth': typeof AuthRoute
+  '/signed-out': typeof SignedOutRoute
   '/admin': typeof AuthenticatedAdminRoute
   '/callbacks': typeof AuthenticatedCallbacksRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
+  '/my-calls': typeof AuthenticatedMyCallsRoute
   '/people': typeof AuthenticatedPeopleRoute
   '/reports': typeof AuthenticatedReportsRoute
   '/events/$eventId': typeof AuthenticatedEventsEventIdRoute
   '/events/': typeof AuthenticatedEventsIndexRoute
-  '/api/public/hooks/sync-sheets': typeof ApiPublicHooksSyncSheetsRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
-  '/auth': typeof AuthRoute
+  '/signed-out': typeof SignedOutRoute
   '/admin': typeof AuthenticatedAdminRoute
   '/callbacks': typeof AuthenticatedCallbacksRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
+  '/my-calls': typeof AuthenticatedMyCallsRoute
   '/people': typeof AuthenticatedPeopleRoute
   '/reports': typeof AuthenticatedReportsRoute
   '/events/$eventId': typeof AuthenticatedEventsEventIdRoute
   '/events': typeof AuthenticatedEventsIndexRoute
-  '/api/public/hooks/sync-sheets': typeof ApiPublicHooksSyncSheetsRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
-  '/auth': typeof AuthRoute
+  '/signed-out': typeof SignedOutRoute
   '/_authenticated/admin': typeof AuthenticatedAdminRoute
   '/_authenticated/callbacks': typeof AuthenticatedCallbacksRoute
   '/_authenticated/dashboard': typeof AuthenticatedDashboardRoute
+  '/_authenticated/my-calls': typeof AuthenticatedMyCallsRoute
   '/_authenticated/people': typeof AuthenticatedPeopleRoute
   '/_authenticated/reports': typeof AuthenticatedReportsRoute
   '/_authenticated/events/$eventId': typeof AuthenticatedEventsEventIdRoute
   '/_authenticated/events/': typeof AuthenticatedEventsIndexRoute
-  '/api/public/hooks/sync-sheets': typeof ApiPublicHooksSyncSheetsRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
-    | '/auth'
+    | '/signed-out'
     | '/admin'
     | '/callbacks'
     | '/dashboard'
+    | '/my-calls'
     | '/people'
     | '/reports'
     | '/events/$eventId'
     | '/events/'
-    | '/api/public/hooks/sync-sheets'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
-    | '/auth'
+    | '/signed-out'
     | '/admin'
     | '/callbacks'
     | '/dashboard'
+    | '/my-calls'
     | '/people'
     | '/reports'
     | '/events/$eventId'
     | '/events'
-    | '/api/public/hooks/sync-sheets'
   id:
     | '__root__'
     | '/'
     | '/_authenticated'
-    | '/auth'
+    | '/signed-out'
     | '/_authenticated/admin'
     | '/_authenticated/callbacks'
     | '/_authenticated/dashboard'
+    | '/_authenticated/my-calls'
     | '/_authenticated/people'
     | '/_authenticated/reports'
     | '/_authenticated/events/$eventId'
     | '/_authenticated/events/'
-    | '/api/public/hooks/sync-sheets'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
-  AuthRoute: typeof AuthRoute
-  ApiPublicHooksSyncSheetsRoute: typeof ApiPublicHooksSyncSheetsRoute
+  SignedOutRoute: typeof SignedOutRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -180,11 +178,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedRouteRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/auth': {
-      id: '/auth'
-      path: '/auth'
-      fullPath: '/auth'
-      preLoaderRoute: typeof AuthRouteImport
+    '/signed-out': {
+      id: '/signed-out'
+      path: '/signed-out'
+      fullPath: '/signed-out'
+      preLoaderRoute: typeof SignedOutRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_authenticated/admin': {
@@ -206,6 +204,13 @@ declare module '@tanstack/react-router' {
       path: '/dashboard'
       fullPath: '/dashboard'
       preLoaderRoute: typeof AuthenticatedDashboardRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/my-calls': {
+      id: '/_authenticated/my-calls'
+      path: '/my-calls'
+      fullPath: '/my-calls'
+      preLoaderRoute: typeof AuthenticatedMyCallsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/people': {
@@ -236,13 +241,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedEventsEventIdRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/api/public/hooks/sync-sheets': {
-      id: '/api/public/hooks/sync-sheets'
-      path: '/api/public/hooks/sync-sheets'
-      fullPath: '/api/public/hooks/sync-sheets'
-      preLoaderRoute: typeof ApiPublicHooksSyncSheetsRouteImport
-      parentRoute: typeof rootRouteImport
-    }
   }
 }
 
@@ -250,6 +248,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedAdminRoute: typeof AuthenticatedAdminRoute
   AuthenticatedCallbacksRoute: typeof AuthenticatedCallbacksRoute
   AuthenticatedDashboardRoute: typeof AuthenticatedDashboardRoute
+  AuthenticatedMyCallsRoute: typeof AuthenticatedMyCallsRoute
   AuthenticatedPeopleRoute: typeof AuthenticatedPeopleRoute
   AuthenticatedReportsRoute: typeof AuthenticatedReportsRoute
   AuthenticatedEventsEventIdRoute: typeof AuthenticatedEventsEventIdRoute
@@ -260,6 +259,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAdminRoute: AuthenticatedAdminRoute,
   AuthenticatedCallbacksRoute: AuthenticatedCallbacksRoute,
   AuthenticatedDashboardRoute: AuthenticatedDashboardRoute,
+  AuthenticatedMyCallsRoute: AuthenticatedMyCallsRoute,
   AuthenticatedPeopleRoute: AuthenticatedPeopleRoute,
   AuthenticatedReportsRoute: AuthenticatedReportsRoute,
   AuthenticatedEventsEventIdRoute: AuthenticatedEventsEventIdRoute,
@@ -272,19 +272,8 @@ const AuthenticatedRouteRouteWithChildren =
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
-  AuthRoute: AuthRoute,
-  ApiPublicHooksSyncSheetsRoute: ApiPublicHooksSyncSheetsRoute,
+  SignedOutRoute: SignedOutRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
-
-import type { getRouter } from './router.tsx'
-import type { startInstance } from './start.ts'
-declare module '@tanstack/react-start' {
-  interface Register {
-    ssr: true
-    router: Awaited<ReturnType<typeof getRouter>>
-    config: Awaited<ReturnType<typeof startInstance.getOptions>>
-  }
-}

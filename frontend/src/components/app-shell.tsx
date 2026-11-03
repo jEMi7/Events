@@ -3,6 +3,7 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import {
   BarChart3,
   CalendarDays,
+  Headset,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -15,29 +16,31 @@ import {
 
 import { Button } from "@/components/ui/button";
 import { SoftBadge } from "@/components/status-badge";
-import { supabase } from "@/integrations/supabase/client";
-import { useCurrentStaff } from "@/hooks/use-auth";
+import { signOut, useMe } from "@/hooks/use-auth";
 import { initials } from "@/lib/domain";
 import { cn } from "@/lib/utils";
 import "@/styles/workspace-sidebar.css";
 
+// Agents see their calling work; directors see the whole hub.
 const NAV = [
-  { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, directorOnly: true },
+  { to: "/my-calls", label: "My calls", icon: Headset },
   { to: "/events", label: "Events", icon: CalendarDays },
-  { to: "/people", label: "People", icon: Users },
+  { to: "/people", label: "People", icon: Users, directorOnly: true },
   { to: "/callbacks", label: "Call backs", icon: PhoneCall },
-  { to: "/reports", label: "Reports", icon: BarChart3 },
-  { to: "/admin", label: "Admin", icon: Settings, adminOnly: true },
+  { to: "/reports", label: "Reports", icon: BarChart3, directorOnly: true },
+  { to: "/admin", label: "Admin", icon: Settings, directorOnly: true },
 ] as const;
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const staff = useCurrentStaff();
+  const me = useMe();
   const [mobileOpen, setMobileOpen] = useState(false);
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const isDashboard = pathname === "/dashboard" || pathname === "/dashboard/";
   const isEvents = pathname === "/events" || pathname === "/events/";
-  const isAdmin = staff.data?.isAdmin ?? false;
-  const items = NAV.filter((item) => !("adminOnly" in item && item.adminOnly) || isAdmin);
+  const isDirector = me.isDirector;
+  const home = isDirector ? "/dashboard" : "/my-calls";
+  const items = NAV.filter((item) => !("directorOnly" in item && item.directorOnly) || isDirector);
 
   const nav = (
     <nav className="workspace-nav flex flex-col gap-1" aria-label="Main navigation">
@@ -73,7 +76,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       )}
     >
       <aside className="workspace-sidebar fixed inset-y-0 left-0 z-30 hidden w-64 flex-col border-r border-sidebar-border bg-sidebar px-4 py-5 lg:flex">
-        <Link to="/dashboard" className="workspace-college-logo focus-ring">
+        <Link to={home} className="workspace-college-logo focus-ring">
           <img
             src="/images/kent-business-college-logo-sidebar.png"
             alt="Kent Business College"
@@ -81,7 +84,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             height={98}
           />
         </Link>
-        <Link to="/dashboard" className="focus-ring rounded-xl px-1 py-1">
+        <Link to={home} className="focus-ring rounded-xl px-1 py-1">
           <span className="workspace-wordmark">
             <span className="workspace-hub-mark">
               <MailCheck aria-hidden="true" />
@@ -103,25 +106,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div className="workspace-profile rounded-xl border border-sidebar-border bg-card p-3">
           <div className="flex items-center gap-2.5">
             <span className="flex size-8 items-center justify-center rounded-lg bg-lav-100 text-xs font-semibold text-secondary-foreground">
-              {initials(staff.data?.fullName)}
+              {initials(me.data?.full_name)}
             </span>
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium text-foreground">
-                {staff.data?.fullName ?? "Staff"}
+                {me.data?.full_name ?? "Staff"}
               </p>
-              <p className="truncate text-xs text-muted-foreground">{staff.data?.email}</p>
+              <p className="truncate text-xs text-muted-foreground">{me.data?.email}</p>
             </div>
           </div>
           <div className="mt-2.5 flex items-center justify-between gap-2">
-            <SoftBadge tone={isAdmin ? "lavender" : "neutral"}>
-              {isAdmin ? "Admin" : "Staff"}
+            <SoftBadge tone={isDirector ? "lavender" : "neutral"}>
+              {isDirector ? "Director" : "Agent"}
             </SoftBadge>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => supabase.auth.signOut()}
-              aria-label="Sign out"
-            >
+            <Button variant="ghost" size="sm" onClick={() => signOut()} aria-label="Sign out">
               <LogOut className="size-4" /> Sign out
             </Button>
           </div>
@@ -129,7 +127,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </aside>
 
       <header className="workspace-mobilebar sticky top-0 z-20 flex items-center justify-between gap-3 border-b border-border bg-background/90 px-4 py-3 backdrop-blur lg:hidden">
-        <Link to="/dashboard" className="focus-ring rounded-lg">
+        <Link to={home} className="focus-ring rounded-lg">
           <img
             src="/images/kent-business-college-logo-sidebar.png"
             alt="Kent Business College"
@@ -154,7 +152,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           className="workspace-mobilemenu fixed inset-x-0 top-[61px] z-30 border-b border-border bg-background p-4 shadow-pop lg:hidden"
         >
           {nav}
-          <Button variant="outline" className="mt-3 w-full" onClick={() => supabase.auth.signOut()}>
+          <Button variant="outline" className="mt-3 w-full" onClick={() => signOut()}>
             <LogOut className="size-4" /> Sign out
           </Button>
         </div>

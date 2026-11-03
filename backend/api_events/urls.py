@@ -14,10 +14,10 @@ for prefix, viewset, basename in [
     ('call-outcomes', views.CallOutcomeViewSet, 'call-outcomes'),
     ('notes', views.NoteViewSet, 'notes'),
     ('follow-ups', views.CallbackViewSet, 'follow-ups'),
+    ('feedback', views.FeedbackViewSet, 'feedback'),
+    ('calls', views.EventCallViewSet, 'calls'),
     ('activities', views.ActivityViewSet, 'activities'),
     ('sync-runs', views.SyncRunViewSet, 'sync-runs'),
-    ('header-mappings', views.HeaderMappingViewSet, 'header-mappings'),
-    ('settings', views.SettingViewSet, 'settings'),
 ]:
     router.register(prefix, viewset, basename=basename)
 
@@ -25,8 +25,12 @@ urlpatterns = [
     path('auth/', include('accounts.urls')),
     path('dashboard/', views.DashboardView.as_view()),
     path('reports/', views.ReportView.as_view()),
-    path('source/status/', views.SourceStatusView.as_view()),
-    path('source/preview/', views.SourcePreviewView.as_view()),
-    path('source/sync/', views.SourceSyncView.as_view()),
+    path('stats/', views.StatsView.as_view()),
+    path('my/calls/', views.MyCallsView.as_view()),
+    path('integration/agent-tasks/', views.IntegrationAgentTasksView.as_view()),
+    path('integration/summary/', views.IntegrationSummaryView.as_view()),
+    path('integration/sync/', views.IntegrationSyncView.as_view()),
+    path('integration/calls/', views.IntegrationCallsView.as_view()),
+    path('integration/allocations/', views.IntegrationAllocationsView.as_view()),
     path('', include(router.urls)),
 ]

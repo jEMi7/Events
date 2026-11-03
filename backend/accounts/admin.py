@@ -6,10 +6,10 @@ from .models import User
 @admin.register(User)
 class UserAdmin(BaseUserAdmin):
     ordering = ['email']
-    list_display = ['email', 'full_name', 'role', 'status', 'is_active']
+    list_display = ['email', 'full_name', 'role', 'status', 'cc_user_id', 'is_active']
     fieldsets = (
         (None, {'fields': ('email', 'password')}),
-        ('Profile', {'fields': ('full_name', 'role', 'status')}),
+        ('Profile', {'fields': ('full_name', 'role', 'status', 'cc_user_id')}),
         ('Permissions', {'fields': ('is_active', 'is_staff', 'is_superuser', 'groups', 'user_permissions')}),
         ('Dates', {'fields': ('last_login', 'date_joined')}),
     )

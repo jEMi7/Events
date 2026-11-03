@@ -3,7 +3,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import APIException, ValidationError
 
-from .models import ActivityLog, AttendanceIntent, CallbackStatus, CallbackTask, ContactNote, OperationalStatus, Registration
+from .models import ActivityLog, AttendanceIntent, CallbackStatus, CallbackTask, ContactNote, EventAllocation, FeedbackCall, OperationalStatus, Registration
 
 
 class Conflict(APIException):
@@ -109,6 +109,35 @@ def change_callback(task, actor, action, due_at=None, intent=None, note=None, ex
     task.save()
     save_state(state, actor, action_name, before, {'callback_task_id': str(task.pk), 'previous_task': previous_task}, note or '')
     return task
+
+
+@transaction.atomic
+def record_feedback(booking, actor, outcome, rating=None, comment=''):
+    """Save the after-event feedback call; a later call replaces the earlier answer."""
+    Registration.objects.select_for_update().get(pk=booking.pk)
+    feedback = FeedbackCall.objects.filter(booking=booking).first()
+    previous = {'outcome': feedback.outcome, 'rating': feedback.rating, 'comment': feedback.comment} if feedback else None
+    feedback = feedback or FeedbackCall(booking=booking)
+    feedback.outcome, feedback.rating, feedback.comment = outcome, rating, comment
+    feedback.called_by, feedback.called_at = actor, timezone.now()
+    feedback.save()
+    log(booking, actor, 'feedback_recorded', {'feedback_id': str(feedback.pk)}, comment, previous, {'outcome': outcome, 'rating': rating, 'comment': comment})
+    return feedback
+
+
+@transaction.atomic
+def set_allocation(event, actor, all_agents, agent_ids, reason=''):
+    """Replace who may call this event, and record the change (with the director's reason, when given)."""
+    event = type(event).objects.select_for_update().get(pk=event.pk)
+    before = {'all_agents': event.allocate_all_agents, 'agent_ids': sorted(str(pk) for pk in event.allocations.values_list('agent_id', flat=True))}
+    event.allocate_all_agents = all_agents
+    event.save(update_fields=['allocate_all_agents', 'updated_at'])
+    event.allocations.exclude(agent_id__in=agent_ids).delete()
+    existing = set(event.allocations.values_list('agent_id', flat=True))
+    EventAllocation.objects.bulk_create([EventAllocation(event=event, agent_id=pk, created_by=actor) for pk in agent_ids if pk not in existing])
+    after = {'all_agents': all_agents, 'agent_ids': sorted(str(pk) for pk in agent_ids)}
+    ActivityLog.objects.create(event=event, actor=actor, action='allocation_updated', detail={'reason': reason} if reason else {}, previous_value=before, next_value=after)
+    return event
 
 
 @transaction.atomic

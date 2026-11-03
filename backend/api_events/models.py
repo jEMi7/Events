@@ -3,6 +3,7 @@ import uuid
 from django.conf import settings
 from django.db import models, transaction
 from django.db.models import Q
+from django.db.models.functions import Now
 from django.utils import timezone as django_timezone
 
 
@@ -31,6 +32,8 @@ class Event(Timestamped):
     data_origin = models.CharField(max_length=40, default='manual')
     first_seen_at = models.DateTimeField(default=django_timezone.now)
     last_synced_at = models.DateTimeField(null=True, blank=True)
+    # When set, every active agent may call this event (no per-agent rows needed).
+    allocate_all_agents = models.BooleanField(default=False)
 
     class Meta:
         ordering = ['start_at', 'id']
@@ -241,6 +244,82 @@ class CallbackTask(Timestamped):
         constraints = [models.CheckConstraint(condition=Q(status__in=CallbackStatus.values), name='valid_callback_status')]
 
 
+class EventAllocation(models.Model):
+    """An agent allowed to call an event's attendees. Directors manage these."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    event = models.ForeignKey(Event, on_delete=models.CASCADE, related_name='allocations')
+    agent = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='event_allocations')
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    created_at = models.DateTimeField(default=django_timezone.now)
+
+    class Meta:
+        ordering = ['created_at', 'id']
+        constraints = [models.UniqueConstraint(fields=['event', 'agent'], name='event_allocation_event_agent_unique')]
+
+
+class FeedbackOutcome(models.TextChoices):
+    ANSWERED = 'answered', 'Answered'
+    NO_ANSWER = 'no_answer', 'No answer'
+    DECLINED = 'declined', 'Declined to give feedback'
+
+
+class FeedbackCall(Timestamped):
+    """The optional after-event feedback call for one booking: a 1–5 rating and a comment."""
+    booking = models.OneToOneField(Registration, on_delete=models.PROTECT, related_name='feedback')
+    outcome = models.CharField(max_length=20, choices=FeedbackOutcome.choices)
+    rating = models.PositiveSmallIntegerField(null=True, blank=True)
+    comment = models.TextField(blank=True)
+    called_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='feedback_calls')
+    called_at = models.DateTimeField(default=django_timezone.now)
+
+    class Meta:
+        ordering = ['-called_at', 'id']
+        constraints = [
+            models.CheckConstraint(condition=Q(outcome__in=FeedbackOutcome.values), name='feedback_outcome_valid'),
+            models.CheckConstraint(condition=Q(rating__isnull=True) | (Q(rating__gte=1) & Q(rating__lte=5)), name='feedback_rating_range'),
+            models.CheckConstraint(condition=~Q(outcome='answered') | Q(rating__isnull=False), name='feedback_answered_has_rating'),
+        ]
+
+
+class EventCallStatus(models.TextChoices):
+    PENDING = 'pending', 'Waiting for Zoom'
+    MATCHED = 'matched', 'Matched to a Zoom call'
+    UNMATCHED = 'unmatched', 'No Zoom call found'
+
+
+class EventCall(models.Model):
+    """One press of Call: the agent dialled this booking through Zoom Phone.
+
+    The Communication Centre owns Zoom. Each cycle it matches pending dials to
+    the Zoom calls it imports (same rules as its own cases) and sends back the
+    result, duration, recordings and transcript.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    booking = models.ForeignKey(Registration, on_delete=models.PROTECT, related_name='calls')
+    agent = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='event_calls')
+    number = models.CharField(max_length=20)
+    dialled_at = models.DateTimeField(default=django_timezone.now, db_index=True)
+    status = models.CharField(max_length=12, choices=EventCallStatus.choices, default=EventCallStatus.PENDING)
+    # The Communication Centre's dashboard_zoom_phone_call id, once matched.
+    cc_call_id = models.IntegerField(null=True, blank=True)
+    result = models.CharField(max_length=32, blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    duration_seconds = models.PositiveIntegerField(null=True, blank=True)
+    # [{"id": 12, "duration_seconds": 95, "transcript_status": "ready", "audio_url": "https://cc.../audio/"}]
+    recordings = models.JSONField(default=list, blank=True)
+    transcript_status = models.CharField(max_length=16, blank=True)
+    transcript_text = models.TextField(blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-dialled_at', 'id']
+        indexes = [models.Index(fields=['status', 'dialled_at'], name='event_call_status_idx')]
+        constraints = [
+            models.CheckConstraint(condition=Q(status__in=EventCallStatus.values), name='event_call_status_valid'),
+            models.UniqueConstraint(fields=['cc_call_id'], condition=Q(cc_call_id__isnull=False), name='event_call_cc_call_unique'),
+        ]
+
+
 class ActivityLog(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     booking = models.ForeignKey(Registration, on_delete=models.PROTECT, null=True, related_name='activities')
@@ -295,3 +374,67 @@ class HeaderMapping(models.Model):
     class Meta:
         constraints = [models.UniqueConstraint(fields=['tab_name', 'source_header'], name='unique_header_mapping')]
         ordering = ['tab_name', 'source_header']
+
+
+class EventbriteEvent(models.Model):
+    """One Eventbrite event, written by the n8n "Eventbrite Events" workflow.
+
+    Replaces the Upcoming_Events_Raw sheet tab. n8n inserts or updates on
+    master_event_key; the application only reads these rows. The table is
+    created by backend/sql/001_eventbrite_intake.sql, not by Django.
+    """
+    id = models.BigAutoField(primary_key=True)
+    # The event start in UTC as an ISO 8601 string, e.g. 2026-11-04T10:00:00Z.
+    master_event_key = models.CharField(max_length=64, unique=True)
+    eventbrite_event_id = models.CharField(max_length=64, null=True, blank=True)
+    event_name = models.TextField(null=True, blank=True)
+    description = models.TextField(null=True, blank=True)
+    start_at = models.DateTimeField(null=True, blank=True)
+    end_at = models.DateTimeField(null=True, blank=True)
+    timezone = models.CharField(max_length=80, null=True, blank=True)
+    status = models.CharField(max_length=40, null=True, blank=True)
+    created_at = models.DateTimeField(db_default=Now())
+    updated_at = models.DateTimeField(db_default=Now())
+
+    class Meta:
+        managed = False
+        db_table = 'eventbrite_events'
+        ordering = ['start_at', 'id']
+
+
+class EventbriteAttendee(models.Model):
+    """One Eventbrite booking, written by the n8n "Eventbrite Events" workflow.
+
+    Replaces the Upcoming_Attendees_Raw sheet tab. n8n inserts or updates on
+    attendee_dedupe_key and stamps the reminder columns when it sends the
+    reminder emails; the application only reads these rows. The table is
+    created by backend/sql/001_eventbrite_intake.sql, not by Django.
+    """
+    id = models.BigAutoField(primary_key=True)
+    attendee_dedupe_key = models.CharField(max_length=1024, unique=True)
+    attendee_unique_key = models.CharField(max_length=1024, null=True, blank=True)
+    master_event_key = models.CharField(max_length=64, db_index=True)
+    eventbrite_event_id = models.CharField(max_length=64, null=True, blank=True)
+    event_name = models.TextField(null=True, blank=True)
+    # London calendar date and clock time of the event, as the reminders use them.
+    event_date = models.DateField(null=True, blank=True, db_index=True)
+    event_time = models.TimeField(null=True, blank=True)
+    eventbrite_attendee_id = models.CharField(max_length=64, null=True, blank=True)
+    attendee_name = models.TextField(null=True, blank=True)
+    first_name = models.TextField(null=True, blank=True)
+    attendee_email = models.TextField(null=True, blank=True)
+    phone = models.CharField(max_length=80, null=True, blank=True)
+    job_title = models.TextField(null=True, blank=True)
+    booking_status = models.CharField(max_length=40, null=True, blank=True)
+    zoom_link = models.TextField(null=True, blank=True)
+    source_account = models.CharField(max_length=100, null=True, blank=True)
+    # Replace the sheet's "Yes" flags: when each reminder email was sent.
+    reminder_day_before_sent_at = models.DateTimeField(null=True, blank=True)
+    reminder_two_hours_sent_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(db_default=Now())
+    updated_at = models.DateTimeField(db_default=Now())
+
+    class Meta:
+        managed = False
+        db_table = 'eventbrite_attendees'
+        ordering = ['event_date', 'event_time', 'id']

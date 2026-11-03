@@ -2,30 +2,25 @@ import logging
 from urllib.parse import urlencode
 
 from django.conf import settings
-from django.contrib.auth import authenticate, get_user_model, login, logout, password_validation
-from django.contrib.auth.tokens import default_token_generator
-from django.core.exceptions import ValidationError as DjangoValidationError
-from django.core.mail import EmailMessage
-from django.db import IntegrityError, transaction
+from django.contrib.auth import get_user_model, login, logout
+from django.http import HttpResponseRedirect
 from django.middleware.csrf import get_token
 from django.utils.decorators import method_decorator
-from django.utils.encoding import force_bytes, force_str
-from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from django.views.decorators.csrf import csrf_protect
-from rest_framework import mixins, serializers, status, viewsets
+from rest_framework import viewsets
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from api_events.permissions import ActiveStaff, EventAdmin
-from .serializers import LoginSerializer, RegisterSerializer, ResetConfirmSerializer, ResetRequestSerializer, UserAdminSerializer, UserSerializer
+from api_events.permissions import ActiveUser
+from .entry import InvalidPass, redeem_pass
+from .serializers import UserSerializer
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
 
 
-@method_decorator(csrf_protect, name='dispatch')
 class PublicAuthView(APIView):
     permission_classes = [AllowAny]
     authentication_classes = []
@@ -33,6 +28,7 @@ class PublicAuthView(APIView):
     throttle_scope = 'auth'
 
 
+@method_decorator(csrf_protect, name='dispatch')
 class CsrfView(PublicAuthView):
     def get(self, request):
         return Response({'csrfToken': get_token(request)})
@@ -40,30 +36,20 @@ class CsrfView(PublicAuthView):
 
 class AuthConfigView(PublicAuthView):
     def get(self, request):
-        return Response({'provider': 'django', 'google_oauth_configured': False, 'password_reset_email_configured': settings.PASSWORD_RESET_EMAIL_ENABLED})
+        return Response({'sign_in_url': settings.COMMUNICATION_CENTRE_URL})
 
 
-class RegisterView(PublicAuthView):
-    def post(self, request):
-        data = RegisterSerializer(data=request.data)
-        data.is_valid(raise_exception=True)
+class EnterView(PublicAuthView):
+    """The only way in: the Communication Centre's button links here with a pass."""
+
+    def get(self, request):
         try:
-            with transaction.atomic():
-                user = User.objects.create_user(**data.validated_data, role='staff')
-        except IntegrityError:
-            raise serializers.ValidationError({'email': 'An account with this email already exists.'})
-        return Response({'user': UserSerializer(user).data}, status=status.HTTP_201_CREATED)
-
-
-class LoginView(PublicAuthView):
-    def post(self, request):
-        data = LoginSerializer(data=request.data)
-        data.is_valid(raise_exception=True)
-        user = authenticate(request, email=data.validated_data['email'].strip().lower(), password=data.validated_data['password'])
-        if user is None or not user.is_active or user.status != 'active':
-            return Response({'detail': 'Invalid email or password.'}, status=400)
-        login(request, user)
-        return Response({'user': UserSerializer(user).data, 'redirect_to': '/dashboard'})
+            user, next_path = redeem_pass(request.query_params.get('pass', ''))
+        except InvalidPass as problem:
+            logger.info('Entry pass refused: %s', problem.reason)
+            return HttpResponseRedirect(f'{settings.FRONTEND_BASE_URL}/signed-out?{urlencode({"reason": problem.reason})}')
+        login(request, user, backend='django.contrib.auth.backends.ModelBackend')
+        return HttpResponseRedirect(f'{settings.FRONTEND_BASE_URL}{next_path}')
 
 
 @method_decorator(csrf_protect, name='dispatch')
@@ -76,70 +62,23 @@ class LogoutView(APIView):
 
 
 class MeView(APIView):
-    permission_classes = [ActiveStaff]
+    permission_classes = [ActiveUser]
 
     def get(self, request):
         return Response(UserSerializer(request.user).data)
 
 
-class ResetRequestView(PublicAuthView):
-    def post(self, request):
-        data = ResetRequestSerializer(data=request.data)
-        data.is_valid(raise_exception=True)
-        if not settings.PASSWORD_RESET_EMAIL_ENABLED:
-            return Response({'detail': 'Password-reset email delivery must be configured before cutover.'}, status=503)
-        user = User.objects.filter(email__iexact=data.validated_data['email'], is_active=True, status='active').first()
-        if user:
-            # Also supports migrated users with an unusable Django password.
-            query = urlencode({'reset_uid': urlsafe_base64_encode(force_bytes(user.pk)), 'reset_token': default_token_generator.make_token(user)})
-            link = f'{settings.FRONTEND_BASE_URL}/?{query}'
-            message = EmailMessage(subject='Reset your Events password', body=f'Use this one-time link within one hour:\n{link}\n\nIf you did not request this, ignore this email.', from_email=settings.DEFAULT_FROM_EMAIL, to=[user.email])
-            try:
-                message.send()
-            except Exception:
-                # Never log the reset link, token, password or SMTP credentials.
-                # Keep the response identical for known and unknown accounts.
-                logger.error('Password-reset email delivery failed. Check the server mail configuration.')
-        return Response({'detail': 'If the account is eligible, a password reset email will be sent.'})
+class UserViewSet(viewsets.ReadOnlyModelViewSet):
+    """Staff list: call-back owners for everyone, allocation for directors.
+    Roles come from the Communication Centre, so nothing here is editable."""
+    queryset = User.objects.all().order_by('full_name', 'email')
+    serializer_class = UserSerializer
+    permission_classes = [ActiveUser]
 
-
-class ResetConfirmView(PublicAuthView):
-    def post(self, request):
-        data = ResetConfirmSerializer(data=request.data)
-        data.is_valid(raise_exception=True)
-        try:
-            user_id = force_str(urlsafe_base64_decode(data.validated_data['uid']))
-            with transaction.atomic():
-                user = User.objects.select_for_update().get(pk=user_id, is_active=True, status='active')
-                if not default_token_generator.check_token(user, data.validated_data['token']):
-                    raise ValueError()
-                try:
-                    password_validation.validate_password(data.validated_data['password'], user)
-                except DjangoValidationError as exc:
-                    raise serializers.ValidationError({'password': exc.messages})
-                user.set_password(data.validated_data['password'])
-                user.save(update_fields=['password', 'updated_at'])
-        except (ValueError, TypeError, OverflowError, User.DoesNotExist, DjangoValidationError):
-            raise serializers.ValidationError({'detail': 'Invalid or expired password reset link.'})
-        return Response({'detail': 'Password updated. Sign in with your new password.'})
-
-
-class UserViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet):
-    queryset = User.objects.all().order_by('created_at')
-    serializer_class = UserAdminSerializer
-    permission_classes = [EventAdmin]
-    http_method_names = ['get', 'patch', 'head', 'options']
-
-    @transaction.atomic
-    def update(self, request, *args, **kwargs):
-        # Lock the administrator set to prevent concurrent last-admin demotions.
-        list(User.objects.select_for_update().filter(role='admin').order_by('pk'))
-        user = self.get_object()
-        serializer = self.get_serializer(user, data=request.data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        attrs = serializer.validated_data
-        remains_admin = attrs.get('role', user.role) == 'admin' and attrs.get('status', user.status) == 'active' and attrs.get('is_active', user.is_active)
-        if user.is_event_admin and not remains_admin and not User.objects.filter(role='admin', status='active', is_active=True).exclude(pk=user.pk).exists():
-            raise serializers.ValidationError({'detail': 'The last active administrator cannot be disabled or demoted.'})
-        serializer.save(is_staff=attrs.get('role', user.role) == 'admin')
-        return Response(serializer.data)
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        for field in ('role', 'status'):
+            value = self.request.query_params.get(field)
+            if value:
+                queryset = queryset.filter(**{field: value})
+        return queryset

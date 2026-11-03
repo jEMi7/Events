@@ -35,7 +35,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useBookings, useEvents } from "@/lib/queries";
+import { FeedbackSummary, PersonTable } from "@/components/event-stats";
+import { useBookings, useEvents, useStats } from "@/lib/queries";
 import {
   RANGE_OPTIONS,
   filterEventsByRange,
@@ -125,6 +126,7 @@ export const Route = createFileRoute("/_authenticated/reports")({
 function ReportsPage() {
   const [range, setRange] = useState<RangeKey>("all");
   const [eventId, setEventId] = useState<string>("all");
+  const stats = useStats(range, eventId);
   const events = useEvents();
   const bookings = useBookings();
 
@@ -602,6 +604,28 @@ function ReportsPage() {
                 </tbody>
               </table>
             </section>
+
+            <div className="reports-section-heading">
+              <h2>Agent performance</h2>
+              <p>
+                Zoom calls, the outcomes each agent recorded and the feedback they took, for the
+                events above
+              </p>
+            </div>
+            {stats.error ? (
+              <ErrorState
+                message={(stats.error as Error).message}
+                onRetry={() => stats.refetch()}
+              />
+            ) : (
+              <PersonTable rows={stats.data?.by_person ?? []} loading={stats.isLoading} />
+            )}
+
+            <div className="reports-section-heading">
+              <h2>Feedback</h2>
+              <p>After-event feedback calls: 1 to 5 ratings and comments</p>
+            </div>
+            {stats.data ? <FeedbackSummary report={stats.data.feedback} /> : null}
           </div>
         )}
       </div>

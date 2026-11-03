@@ -2,14 +2,15 @@ import { useState, type ReactNode } from "react";
 import {
   Check,
   MessageSquarePlus,
+  PhoneCall,
   PhoneMissed,
   PhoneOutgoing,
   RotateCcw,
+  Star,
   ThumbsDown,
   UserCheck,
   UserX,
 } from "lucide-react";
-
 
 import { Button } from "@/components/ui/button";
 import {
@@ -33,6 +34,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   useAddNote,
+  useDial,
+  useRecordFeedback,
   useScheduleCallback,
   useSetAttendance,
   useSetIntent,
@@ -40,7 +43,7 @@ import {
 } from "@/lib/mutations";
 
 import { useStaffDirectory } from "@/lib/queries";
-import type { BookingRecord } from "@/lib/queries";
+import type { BookingRecord, FeedbackOutcome, FeedbackRecord } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
 export type BookingRef = { bookingId: string; eventId: string; personId: string };
@@ -164,7 +167,9 @@ export function NoteDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Add a note</DialogTitle>
-          <DialogDescription>Recorded against {attendeeName} with your name and the time.</DialogDescription>
+          <DialogDescription>
+            Recorded against {attendeeName} with your name and the time.
+          </DialogDescription>
         </DialogHeader>
         <Textarea
           rows={5}
@@ -199,6 +204,145 @@ export function NoteDialog({
   );
 }
 
+/** Call through Zoom Phone, as in the Communication Centre. The server checks the number; without one it is disabled. */
+export function CallButton({
+  bookingId,
+  attendeeName,
+  hasPhone,
+  variant = "button",
+  primary = false,
+  className,
+}: {
+  bookingId: string;
+  attendeeName: string;
+  hasPhone: boolean;
+  variant?: "button" | "icon";
+  primary?: boolean;
+  className?: string;
+}) {
+  const dial = useDial();
+  const label = hasPhone
+    ? `Call ${attendeeName} in Zoom Phone`
+    : "No phone number on this attendee";
+  return (
+    <Button
+      type="button"
+      size={variant === "icon" ? "icon" : "sm"}
+      variant={primary ? "default" : "outline"}
+      className={className}
+      disabled={!hasPhone || dial.isPending}
+      aria-label={label}
+      title={label}
+      onClick={() => dial.mutate(bookingId)}
+    >
+      <PhoneCall aria-hidden="true" />
+      {variant === "button" ? (dial.isPending ? "Calling…" : hasPhone ? "Call" : "No phone") : null}
+    </Button>
+  );
+}
+
+export const FEEDBACK_OUTCOMES: { value: FeedbackOutcome; label: string }[] = [
+  { value: "answered", label: "Gave feedback" },
+  { value: "no_answer", label: "No answer" },
+  { value: "declined", label: "Did not want to give feedback" },
+];
+
+/** The optional after-event feedback call: a 1–5 rating and a comment. */
+export function FeedbackDialog({
+  open,
+  onOpenChange,
+  ref: bookingRef,
+  attendeeName,
+  current,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  ref: BookingRef;
+  attendeeName: string;
+  current: FeedbackRecord | null;
+}) {
+  const [outcome, setOutcome] = useState<FeedbackOutcome>(current?.outcome ?? "answered");
+  const [rating, setRating] = useState<number | null>(current?.rating ?? null);
+  const [comment, setComment] = useState(current?.comment ?? "");
+  const record = useRecordFeedback();
+  const needsRating = outcome === "answered";
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>Feedback call</DialogTitle>
+          <DialogDescription>How did {attendeeName} find the event?</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <Label htmlFor="feedback-outcome">Call outcome</Label>
+            <Select value={outcome} onValueChange={(value) => setOutcome(value as FeedbackOutcome)}>
+              <SelectTrigger id="feedback-outcome">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {FEEDBACK_OUTCOMES.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          {needsRating ? (
+            <fieldset className="space-y-1.5">
+              <legend className="text-sm font-medium">Rating</legend>
+              <div className="flex gap-1.5" role="radiogroup" aria-label="Rating from 1 to 5">
+                {[1, 2, 3, 4, 5].map((value) => (
+                  <Button
+                    key={value}
+                    type="button"
+                    size="icon"
+                    variant={rating !== null && value <= rating ? "default" : "outline"}
+                    role="radio"
+                    aria-checked={rating === value}
+                    aria-label={`${value} out of 5`}
+                    onClick={() => setRating(value)}
+                  >
+                    <Star className="size-4" />
+                  </Button>
+                ))}
+              </div>
+            </fieldset>
+          ) : null}
+          <div className="space-y-1.5">
+            <Label htmlFor="feedback-comment">Comment (optional)</Label>
+            <Textarea
+              id="feedback-comment"
+              rows={4}
+              value={comment}
+              placeholder="What did they say?"
+              onChange={(event) => setComment(event.target.value)}
+            />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button
+            disabled={record.isPending || (needsRating && rating === null)}
+            onClick={() =>
+              record.mutate(
+                { ref: bookingRef, outcome, rating, comment: comment.trim() },
+                { onSuccess: () => onOpenChange(false) },
+              )
+            }
+          >
+            {record.isPending ? "Saving…" : "Save feedback"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 const actionButtonClass =
   "size-8 min-w-8 flex-none basis-8 rounded-lg border border-border bg-background p-0 shadow-sm";
 
@@ -224,8 +368,6 @@ export function QuickActions({
     booking.status.actual_attendance !== "unknown" ||
     Boolean(booking.status.callback_at) ||
     Boolean(booking.status.last_contacted_at);
-
-
 
   type QuickAction = {
     key: string;
@@ -339,7 +481,6 @@ export function QuickActions({
               {action.icon}
               {action.label}
             </Button>
-
           ),
         )}
       </div>

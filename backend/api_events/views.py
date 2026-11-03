@@ -1,7 +1,8 @@
+import logging
 import math
 from datetime import timedelta
 
-from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
@@ -12,16 +13,19 @@ from rest_framework.exceptions import NotFound, PermissionDenied
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import models, services, sync
-from .permissions import ActiveStaff, AdminWriteStaffRead, EventAdmin
+from accounts import directory
+from . import allocation, calls, intake, models, scope, services, stats, windows, worklist
+from .permissions import ActiveUser, Director, DirectorWriteUserRead, IntegrationKey
 from .serializers import (
-    ActivitySerializer, AttendanceActionSerializer, BulkAttendanceSerializer,
-    BulkIntentSerializer, CallbackActionSerializer, CallbackSerializer,
-    EventSerializer, HeaderMappingSerializer, IntentActionSerializer,
-    NoteSerializer, OperationalStatusSerializer, PersonSerializer,
-    RegistrationSerializer, ScheduleCallbackSerializer, SettingSerializer,
-    SyncRunSerializer, UndoSerializer,
+    ActivitySerializer, AttendanceActionSerializer,
+    BulkAttendanceSerializer, BulkIntentSerializer, CallbackActionSerializer,
+    CallbackSerializer, EventCallSerializer, EventSerializer, FeedbackActionSerializer,
+    FeedbackSerializer, IntentActionSerializer, NoteSerializer,
+    OperationalStatusSerializer, PersonSerializer, RegistrationSerializer,
+    ScheduleCallbackSerializer, SyncRunSerializer, UndoSerializer,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def validated(serializer_class, request):
@@ -41,8 +45,15 @@ def filtered(queryset, request, allowed):
     return queryset
 
 
+def visible_booking(user, booking):
+    """The booking itself if this user may work on it; 404 otherwise (no existence leak)."""
+    if not scope.bookings(user).filter(pk=booking.pk).exists():
+        raise NotFound()
+    return booking
+
+
 class MasterViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.CreateModelMixin, mixins.UpdateModelMixin, viewsets.GenericViewSet):
-    permission_classes = [AdminWriteStaffRead]
+    permission_classes = [DirectorWriteUserRead]
     http_method_names = ['get', 'post', 'patch', 'head', 'options']
     filter_backends = [filters.SearchFilter, filters.OrderingFilter]
 
@@ -69,6 +80,9 @@ class EventViewSet(MasterViewSet):
     search_fields = ['event_name', 'source_event_id', 'master_event_key', 'location']
     ordering_fields = ['start_at', 'event_name', 'created_at']
 
+    def get_queryset(self):
+        return scope.events(self.request.user, super().get_queryset())
+
 
 class PersonViewSet(MasterViewSet):
     queryset = models.Person.objects.all()
@@ -76,18 +90,29 @@ class PersonViewSet(MasterViewSet):
     search_fields = ['full_name', 'email', 'phone']
     ordering_fields = ['full_name', 'created_at']
 
+    def get_queryset(self):
+        return scope.people(self.request.user, super().get_queryset())
+
 
 class RegistrationViewSet(MasterViewSet):
-    queryset = models.Registration.objects.select_related('person', 'event', 'status').all()
+    queryset = models.Registration.objects.select_related('person', 'event', 'status', 'feedback').all()
     serializer_class = RegistrationSerializer
     search_fields = ['booking_key', 'person__full_name', 'person__email', 'person__phone']
     ordering_fields = ['created_at', 'booked_at']
 
     def get_queryset(self):
-        return filtered(super().get_queryset(), self.request, {'event_id': 'event_id', 'person_id': 'person_id', 'attendance_intent': 'status__attendance_intent', 'actual_attendance': 'status__actual_attendance'})
+        queryset = scope.bookings(self.request.user, super().get_queryset())
+        return filtered(queryset, self.request, {'event_id': 'event_id', 'person_id': 'person_id', 'attendance_intent': 'status__attendance_intent', 'actual_attendance': 'status__actual_attendance'})
 
     def get_permissions(self):
-        return [ActiveStaff()] if self.action in ('intent', 'attendance', 'undo', 'bulk_intent', 'bulk_attendance') else super().get_permissions()
+        if self.action in ('intent', 'attendance', 'undo', 'bulk_intent', 'bulk_attendance', 'feedback', 'dial'):
+            return [ActiveUser()]
+        return super().get_permissions()
+
+    @action(detail=True, methods=['post'])
+    def dial(self, request, pk=None):
+        """Call through Zoom Phone from the agent's own line, as in the Communication Centre."""
+        return Response(calls.dial(self.get_object(), request.user), status=201)
 
     @action(detail=True, methods=['post'])
     def intent(self, request, pk=None):
@@ -104,11 +129,19 @@ class RegistrationViewSet(MasterViewSet):
         state = services.undo(self.get_object(), request.user, **validated(UndoSerializer, request))
         return Response(OperationalStatusSerializer(state).data)
 
+    @action(detail=True, methods=['post'])
+    def feedback(self, request, pk=None):
+        booking = self.get_object()
+        if not windows.feedback_open(booking.event) and not request.user.is_director:
+            raise PermissionDenied('Feedback calls open after the event ends and close after the feedback window.')
+        data = validated(FeedbackActionSerializer, request)
+        return Response(FeedbackSerializer(services.record_feedback(booking, request.user, **data)).data)
+
     @transaction.atomic
     def bulk(self, request, serializer_class, operation):
         data = validated(serializer_class, request)
         ids = data.pop('booking_ids')
-        bookings = list(models.Registration.objects.select_for_update().filter(pk__in=ids).order_by('pk'))
+        bookings = list(scope.bookings(request.user, models.Registration.objects.select_for_update()).filter(pk__in=ids).order_by('pk'))
         if len(bookings) != len(ids):
             raise serializers.ValidationError('One or more registrations do not exist.')
         for booking in bookings:
@@ -130,38 +163,47 @@ class NoteViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Creat
     http_method_names = ['get', 'post', 'patch', 'head', 'options']
 
     def get_queryset(self):
-        return filtered(super().get_queryset(), self.request, {'booking_id': 'booking_id', 'person_id': 'person_id', 'event_id': 'event_id'})
+        queryset = scope.notes(self.request.user, super().get_queryset())
+        return filtered(queryset, self.request, {'booking_id': 'booking_id', 'person_id': 'person_id', 'event_id': 'event_id'})
 
     @transaction.atomic
     def perform_create(self, serializer):
-        note = serializer.save(created_by=self.request.user)
+        user = self.request.user
+        booking, person = serializer.validated_data.get('booking'), serializer.validated_data.get('person')
+        if booking:
+            visible_booking(user, booking)
+        elif not scope.people(user).filter(pk=person.pk).exists():
+            raise NotFound()
+        note = serializer.save(created_by=user)
         if note.booking:
-            services.log(note.booking, self.request.user, 'note_added', {'note_id': str(note.pk)}, note.body)
+            services.log(note.booking, user, 'note_added', {'note_id': str(note.pk)}, note.body)
         else:
-            models.ActivityLog.objects.create(person=note.person, event=note.event, actor=self.request.user, action='note_added', detail={'note_id': str(note.pk)}, note=note.body)
+            models.ActivityLog.objects.create(person=note.person, event=note.event, actor=user, action='note_added', detail={'note_id': str(note.pk)}, note=note.body)
 
     @transaction.atomic
     def perform_update(self, serializer):
         note = serializer.instance
-        if note.created_by_id != self.request.user.pk and not self.request.user.is_event_admin:
-            raise PermissionDenied('Only the author or an administrator may edit this note.')
+        if note.created_by_id != self.request.user.pk and not self.request.user.is_director:
+            raise PermissionDenied('Only the author or a director may edit this note.')
         previous = note.body
         serializer.save()
         models.ActivityLog.objects.create(booking=note.booking, person=note.person, event=note.event, actor=self.request.user, action='note_updated', detail={'note_id': str(note.pk)}, previous_value={'body': previous}, next_value={'body': note.body})
 
 
 class CallbackViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.CreateModelMixin, viewsets.GenericViewSet):
-    queryset = models.CallbackTask.objects.select_related('booking', 'owner').all()
+    queryset = models.CallbackTask.objects.select_related('owner', 'booking__person', 'booking__event').all()
     serializer_class = CallbackSerializer
 
     def get_queryset(self):
-        queryset = filtered(super().get_queryset(), self.request, {'booking_id': 'booking_id', 'owner_id': 'owner_id', 'status': 'status'})
+        queryset = filtered(scope.callbacks(self.request.user, super().get_queryset()), self.request, {'booking_id': 'booking_id', 'owner_id': 'owner_id', 'status': 'status'})
         if self.action == 'list' and self.request.query_params.get('include_cancelled') != 'true':
             queryset = queryset.exclude(status='cancelled')
         return queryset
 
     def create(self, request, *args, **kwargs):
-        task = services.schedule_callback(actor=request.user, **validated(ScheduleCallbackSerializer, request))
+        data = validated(ScheduleCallbackSerializer, request)
+        visible_booking(request.user, data['booking'])
+        task = services.schedule_callback(actor=request.user, **data)
         return Response(CallbackSerializer(task).data, status=201)
 
     def change(self, request, kind):
@@ -185,15 +227,16 @@ class CallbackViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.C
 
 
 class ActivityViewSet(viewsets.ReadOnlyModelViewSet):
-    queryset = models.ActivityLog.objects.select_related('actor').all()
+    queryset = models.ActivityLog.objects.select_related('actor', 'person', 'event').all()
     serializer_class = ActivitySerializer
 
     def get_queryset(self):
-        return filtered(super().get_queryset(), self.request, {'booking_id': 'booking_id', 'person_id': 'person_id', 'event_id': 'event_id', 'action': 'action'})
+        queryset = scope.activities(self.request.user, super().get_queryset())
+        return filtered(queryset, self.request, {'booking_id': 'booking_id', 'person_id': 'person_id', 'event_id': 'event_id', 'action': 'action'})
 
 
 class CallOutcomeViewSet(ActivityViewSet):
-    queryset = models.ActivityLog.objects.filter(action__in=['intent_updated', 'callback_completed']).all()
+    queryset = models.ActivityLog.objects.select_related('actor', 'person', 'event').filter(action__in=['intent_updated', 'callback_completed'])
 
 
 class AttendanceViewSet(viewsets.ReadOnlyModelViewSet):
@@ -201,7 +244,27 @@ class AttendanceViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = OperationalStatusSerializer
 
     def get_queryset(self):
-        return filtered(super().get_queryset(), self.request, {'booking_id': 'booking_id', 'event_id': 'booking__event_id', 'actual_attendance': 'actual_attendance'})
+        queryset = scope.statuses(self.request.user, super().get_queryset())
+        return filtered(queryset, self.request, {'booking_id': 'booking_id', 'event_id': 'booking__event_id', 'actual_attendance': 'actual_attendance'})
+
+
+class EventCallViewSet(viewsets.ReadOnlyModelViewSet):
+    """Zoom calls made from Events, with their result, recordings and transcript."""
+    queryset = models.EventCall.objects.select_related('agent').all()
+    serializer_class = EventCallSerializer
+
+    def get_queryset(self):
+        queryset = scope.calls(self.request.user, super().get_queryset())
+        return filtered(queryset, self.request, {'booking_id': 'booking_id', 'event_id': 'booking__event_id', 'agent_id': 'agent_id', 'status': 'status'})
+
+
+class FeedbackViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = models.FeedbackCall.objects.select_related('booking').all()
+    serializer_class = FeedbackSerializer
+
+    def get_queryset(self):
+        queryset = scope.feedback(self.request.user, super().get_queryset())
+        return filtered(queryset, self.request, {'booking_id': 'booking_id', 'event_id': 'booking__event_id', 'outcome': 'outcome'})
 
 
 def event_scope(request):
@@ -235,6 +298,8 @@ def stats_for(queryset):
 
 
 class ReportView(APIView):
+    permission_classes = [Director]
+
     def get(self, request):
         events = event_scope(request)
         bookings = models.Registration.objects.filter(event__in=events)
@@ -242,6 +307,8 @@ class ReportView(APIView):
 
 
 class DashboardView(APIView):
+    permission_classes = [Director]
+
     def get(self, request):
         events = event_scope(request)
         bookings = models.Registration.objects.filter(event__in=events)
@@ -249,53 +316,116 @@ class DashboardView(APIView):
         return Response({'overall': stats_for(bookings), 'events': events.count(), 'open_callbacks': callbacks.count(), 'overdue_callbacks': callbacks.filter(due_at__lt=timezone.now()).count()})
 
 
+class StatsView(APIView):
+    """GET ?range=&event_id=: calls, outcomes and feedback for the events in the range, in total and per person."""
+    permission_classes = [Director]
+
+    def get(self, request):
+        events = event_scope(request)
+        return Response({'calls': stats.figures(events=events), 'by_person': stats.by_person(events=events),
+                         'feedback': stats.feedback_report(events)})
+
+
+class MyCallsView(APIView):
+    """The signed-in user's open call work (confirmation calls first, then feedback) and their own numbers."""
+
+    def get(self, request):
+        return Response({'tasks': worklist.tasks_for(request.user), 'numbers': stats.my_numbers(request.user)})
+
+
 class SyncRunViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = models.SyncRun.objects.all()
     serializer_class = SyncRunSerializer
+    permission_classes = [Director]
 
 
-class HeaderMappingViewSet(MasterViewSet):
-    queryset = models.HeaderMapping.objects.all()
-    serializer_class = HeaderMappingSerializer
-    search_fields = ['tab_name', 'source_header', 'target_field']
-    ordering_fields = ['tab_name', 'source_header']
+class IntegrationView(APIView):
+    """Called by the Communication Centre server, never by a browser."""
+    authentication_classes = []
+    permission_classes = [IntegrationKey]
 
 
-class SettingViewSet(MasterViewSet):
-    queryset = models.AppSetting.objects.all().order_by('key')
-    serializer_class = SettingSerializer
-    search_fields = ['key']
-    ordering_fields = ['key']
-    lookup_value_regex = '[a-z_]+'
-
-    def perform_create(self, serializer):
-        serializer.save(updated_by=self.request.user)
-
-    def perform_update(self, serializer):
-        serializer.save(updated_by=self.request.user)
-
-
-class SourceStatusView(APIView):
-    def get(self, request):
-        return Response({'connected': sync.source_connected(), 'sync_enabled': settings.SHEETS_SYNC_ENABLED, 'source': sync.source_config(), 'read_only_source': True})
-
-
-class SourcePreviewView(APIView):
-    permission_classes = [EventAdmin]
+class IntegrationAgentTasksView(IntegrationView):
+    """GET ?cc_user_id=<id>: the agent's event calls and own numbers for the Today page."""
 
     def get(self, request):
-        source = sync.source_config()
-        tabs = sync.fetch_tabs(source)
-        events, attendees, detail = sync.prepare(tabs, source)
-        return Response({'events_read': len(events), 'attendees_read': len(attendees), **detail})
+        try:
+            cc_user_id = int(request.query_params.get('cc_user_id', ''))
+        except ValueError:
+            raise serializers.ValidationError({'cc_user_id': 'Give the Communication Centre user id.'})
+        agent = get_user_model().objects.filter(cc_user_id=cc_user_id, role='agent', status='active', is_active=True).first()
+        return Response({'tasks': worklist.tasks_for(agent) if agent else [], 'numbers': stats.my_numbers(agent) if agent else None})
 
 
-class SourceSyncView(APIView):
-    permission_classes = [EventAdmin]
+class IntegrationSummaryView(IntegrationView):
+    """GET: the figures for the director panel in the Communication Centre."""
+
+    def get(self, request):
+        return Response(worklist.director_summary())
+
+
+class IntegrationSyncView(IntegrationView):
+    """POST {"agents": [...]}: called by the Communication Centre worker every cycle.
+
+    Applies its active agents, then copies the rows n8n has written since the
+    last sync into events, people and bookings. Events has no worker of its own.
+    The response lists the Zoom dials for the Communication Centre to match
+    (``dials``); it posts the matches to integration/calls/.
+    """
 
     def post(self, request):
-        if not settings.SHEETS_SYNC_ENABLED:
-            return Response({'detail': 'Sheets synchronization is disabled pending import/cutover approval.'}, status=503)
-        source = sync.source_config()
-        result = sync.import_tabs(sync.fetch_tabs(source), source, request.user)
-        return Response(SyncRunSerializer(result).data)
+        result = {}
+        if 'agents' in request.data:
+            try:
+                agents = directory.parse_agents(request.data['agents'])
+            except directory.InvalidAgentList as problem:
+                raise serializers.ValidationError({'agents': str(problem)})
+            result['agents_synced'] = directory.sync_agents(agents)
+        try:
+            run = intake.import_new_rows()
+        except Exception:
+            logger.exception('Eventbrite intake failed.')
+            return Response({**result, 'intake': 'failed'}, status=500)
+        result['intake'] = {
+            'events_read': run.events_read, 'attendees_read': run.attendees_read,
+            'bookings_upserted': run.bookings_upserted, 'skipped_rows': run.skipped_rows,
+        }
+        result['dials'] = calls.dials_to_resolve()
+        return Response(result)
+
+
+class IntegrationCallsView(IntegrationView):
+    """POST {"calls": [...]}: the Communication Centre's matches of dials to Zoom calls (see calls.py)."""
+
+    def post(self, request):
+        return Response({'applied': calls.apply_results(request.data.get('calls'))})
+
+
+class IntegrationAllocationsView(IntegrationView):
+    """The Communication Centre director page's "Event allocation" (see allocation.py).
+
+    GET ?days=60: the events still to be called about, who is allocated to each, the agents and recent changes.
+    POST {"actor": {"id", "email", "name"}, "reason": "", "changes": [{"event_id", "all_agents", "agent_ids",
+    "expected": {"all_agents", "agent_ids"}}]}: saves the batch, all or nothing; 409 when an event changed since the
+    page loaded. Agents are named by their Communication Centre id.
+    """
+
+    def get(self, request):
+        try:
+            days = int(request.query_params.get('days', allocation.DEFAULT_DAYS))
+        except ValueError:
+            raise serializers.ValidationError({'days': 'Give a number of days.'})
+        if not 1 <= days <= allocation.MAX_DAYS:
+            raise serializers.ValidationError({'days': f'Give 1 to {allocation.MAX_DAYS} days.'})
+        return Response(allocation.board(days=days))
+
+    def post(self, request):
+        if not isinstance(request.data, dict):
+            raise serializers.ValidationError({'detail': 'Send a JSON object.'})
+        try:
+            changed = allocation.apply(request.data.get('actor'), request.data.get('changes'), str(request.data.get('reason') or '').strip()[:500])
+        except allocation.AllocationConflict as conflict:
+            return Response({'detail': str(conflict), 'events': conflict.events}, status=409)
+        except allocation.AllocationError as problem:
+            raise serializers.ValidationError({'detail': str(problem)})
+        return Response({'changed': changed})

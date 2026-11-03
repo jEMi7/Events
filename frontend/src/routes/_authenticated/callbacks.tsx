@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 
 import { PageHeader } from "@/components/app-shell";
+import { CallButton } from "@/components/attendee-actions";
 import { FilterChips } from "@/components/filter-chips";
 import { EmptyState, ErrorState, LoadingRows } from "@/components/data-states";
 import { Button } from "@/components/ui/button";
@@ -92,9 +93,9 @@ function refOf(task: CallbackRecord) {
   };
 }
 
-function dialLink(task: CallbackRecord) {
+function hasPhone(task: CallbackRecord) {
   const phone = task.booking?.person?.phone?.replace(/[^\d+]/g, "") ?? "";
-  return /^\+?\d{3,}$/.test(phone) ? `tel:${phone}` : null;
+  return /^\+?\d{3,}$/.test(phone);
 }
 function CallbackStatus({ task }: { task: CallbackRecord }) {
   const status = segmentOf(task);
@@ -112,24 +113,14 @@ function CallbackStatus({ task }: { task: CallbackRecord }) {
   );
 }
 function CallAction({ task, primary = false }: { task: CallbackRecord; primary?: boolean }) {
-  const href = dialLink(task);
-  return href ? (
-    <Button
-      asChild
-      size="sm"
-      variant={primary ? "default" : "outline"}
+  return (
+    <CallButton
+      bookingId={task.booking_id}
+      attendeeName={task.booking?.person?.full_name ?? "attendee"}
+      hasPhone={hasPhone(task)}
+      primary={primary}
       className={primary ? "callback-call-primary" : "callback-call"}
-    >
-      <a href={href} aria-label={`Call ${task.booking?.person?.full_name ?? "attendee"}`}>
-        <PhoneCall aria-hidden="true" />
-        Call
-      </a>
-    </Button>
-  ) : (
-    <Button size="sm" variant="outline" disabled title="No usable phone number on this attendee">
-      <PhoneCall aria-hidden="true" />
-      No phone
-    </Button>
+    />
   );
 }
 
@@ -179,7 +170,7 @@ function CallbacksPage() {
         owner === "unassigned" ? Boolean(task.owner_id) : owner !== "all" && task.owner_id !== owner
       )
         return false;
-      return !phoneOnly || Boolean(dialLink(task));
+      return !phoneOnly || hasPhone(task);
     });
   }, [callbacks.data, search, owner, phoneOnly]);
   const attention = matching

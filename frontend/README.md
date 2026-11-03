@@ -1,85 +1,43 @@
-# Event Attendance Hub
+# Event Attendance Hub — frontend
 
 An operations tool for staff who call event registrants, record confirmation outcomes,
-schedule call backs and track actual attendance. British English throughout.
+schedule call backs, track actual attendance and collect optional feedback. British
+English throughout.
 
-## How the data works
+A static React single-page app (Vite, TanStack Router, TanStack Query, Tailwind, shadcn/ui)
+served at https://events.kentbusinesscollege.net. All data comes from the Django API on the
+same domain under `/api/v1/` (see `../backend/README.md`).
 
-There are two kinds of data, kept strictly apart:
+## Signing in
 
-1. **Source data (read only).** Imported from the Google Sheet tabs
-   `Upcoming_Events_Raw` and `Upcoming_Attendees_Raw`. The app never writes to the
-   spreadsheet, and no other tabs are read.
-2. **Operational data (owned by the team).** Attendance intent, actual attendance,
-   notes, call backs and the activity log live only in the app database. A sync
-   inserts and updates source rows and creates missing operational rows, but never
-   overwrites or deletes anything staff have recorded.
+There is no sign-in page and no password. People open the hub from the Communication
+Centre (agents: "Open event calls" on the Today page; directors: "Events dashboard"),
+which sends them through `/api/v1/auth/enter/` with a one-time pass. The session is an
+HttpOnly cookie; the app never stores who the user is. Without a session every page
+leads to `/signed-out`, which points back to the Communication Centre.
 
-### Event identity
+## Who sees what
 
-Events are unique on `master_event_key`, canonicalised to the event's start instant.
-Events sharing a start date and time are treated as one logical event even when the
-source IDs or names differ. Eventbrite event IDs are stored for traceability only.
+- **Agents:** My calls, Events and Call backs — only the events allocated to them whose
+  confirmation window (two days before) or feedback window (after the event) is open.
+- **Directors:** everything, plus Dashboard, People, Reports, Admin and event allocation
+  (event page → ⋯ → Allocate agents).
 
-### People and registrations
+The API enforces these rules; hiding pages in the app is only a convenience.
 
-People are modelled separately from registrations. A person's `identity_key` prefers the
-normalised email address, then the source attendee ID, then a name/phone composite, so one
-person can hold many registrations across events.
-
-### Header mapping
-
-Column headers are matched flexibly (case and punctuation insensitive) through
-`src/lib/sheet-mapping.ts`, with per-tab overrides in the `header_mappings` table.
-Anything unmapped is preserved in each row's `raw_payload`. Unmapped headers are
-reported on each sync run.
-
-## Google Sheets connector authorisation
-
-The sync reads the spreadsheet through the Lovable connector gateway, using the
-workspace Google Sheets connection. It needs two environment values on the server:
-`LOVABLE_API_KEY` and `GOOGLE_SHEETS_API_KEY` (both provided when the connection is
-linked to the project).
-
-If the connection is missing or unauthorised, Admin settings shows a **Not connected**
-state and the sync fails with an explicit message — it never reports a false success.
-
-The spreadsheet ID and both tab names are stored in `app_settings` under the
-`source_spreadsheet` key, so they can be changed without a code release.
-
-## Sync
-
-Admin settings offers a manual **Sync now** action. Every run writes a `sync_runs`
-record with status, row counts, unmapped headers and any error message, and the page
-shows the last successful refresh. The sync is idempotent: repeat runs upsert on
-`master_event_key`, `identity_key` and `booking_key`.
-
-Scheduled syncing can be layered on later by calling the same logic from a scheduled job.
-
-## Roles
-
-Authentication uses email/password plus Google sign-in. The first account becomes an
-**Admin**; later accounts are **Staff**.
-
-- Admins: source settings, syncing, plus everything staff can do.
-- Staff: events, attendees, notes, call backs and reports.
-
-Row level security is enabled on every table, with roles held in a separate
-`user_roles` table and checked through the `has_role` function.
-
-## Screens
-
-- **Dashboard** — KPIs, next-event spotlight, funnel and workload charts, today's queue, activity.
-- **Events** — searchable, sortable list (cards on mobile, table on desktop).
-- **Event detail** — KPI strip, attendee table, filters, bulk actions, attendee drawer.
-- **People** — search across names, emails and phones with a full profile drawer.
-- **Call backs** — Overdue, Today, Upcoming, Completed with complete and reschedule.
-- **Reports** — event comparison and funnel figures from saved data only.
-- **Admin** — source connection, mapping, manual sync, run history.
-
-## Local development
+## Development
 
 ```bash
-bun install
-bun run dev
+npm install
+npm run dev        # http://localhost:8080, proxies /api to Django on :8000
+npm run build      # type check + production build into dist/
 ```
+
+Set `EVENTS_API_PROXY` to proxy to a different Django address. To get a session locally,
+run `python manage.py make_entry_pass ...` in `../backend` and open the printed link.
+
+## Deployment
+
+nginx serves `dist/` for every path that is not a file (single-page app fallback) and
+proxies `/api/` to the Django backend on the same domain, so the session cookie and CSRF
+checks work without cross-site settings.

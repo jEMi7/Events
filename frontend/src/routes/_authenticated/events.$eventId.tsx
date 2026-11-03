@@ -36,8 +36,9 @@ import { MiniStat } from "@/components/kpi-card";
 import { FilterChips } from "@/components/filter-chips";
 import { EmptyState, ErrorState, LoadingCards, LoadingRows } from "@/components/data-states";
 import { AttendanceBadge, IntentBadge, OriginBadge, SoftBadge } from "@/components/status-badge";
-import { QuickActions, refFor } from "@/components/attendee-actions";
+import { CallButton, QuickActions, refFor } from "@/components/attendee-actions";
 import { AttendeeDrawer } from "@/components/attendee-drawer";
+import { useMe } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -127,20 +128,12 @@ function EventAttendeeActions({
 }) {
   return (
     <div className="event-attendee-actions">
-      {booking.person.phone ? (
-        <a
-          className="event-contact-action"
-          href={`tel:${booking.person.phone}`}
-          aria-label="Call attendee"
-          title="Call attendee"
-        >
-          <Phone />
-        </a>
-      ) : (
-        <Button size="icon" variant="outline" disabled aria-label="Call attendee: no phone">
-          <Phone />
-        </Button>
-      )}
+      <CallButton
+        bookingId={booking.id}
+        attendeeName={booking.person.full_name ?? booking.person.email ?? "attendee"}
+        hasPhone={Boolean(booking.person.phone)}
+        variant="icon"
+      />
       {booking.person.email ? (
         <a
           className="event-contact-action"
@@ -194,6 +187,7 @@ function EventDetail() {
   const bookings = useBookings(eventId);
   const bulkIntent = useBulkIntent();
   const bulkAttendance = useBulkAttendance();
+  const { isDirector } = useMe();
 
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<IntentFilter>("all");
@@ -297,7 +291,7 @@ function EventDetail() {
     return (
       <EmptyState
         title="Event not found"
-        description="It may have been removed from the source spreadsheet."
+        description="It may have been removed from Eventbrite, or it is not in your calling list right now."
         action={
           <Button asChild variant="outline">
             <Link to="/events">Back to events</Link>
@@ -333,6 +327,9 @@ function EventDetail() {
     validStart && validEnd && end > date
       ? Math.round((end.getTime() - date.getTime()) / 60000)
       : null;
+  // Feedback calls open once the event is over; the server also enforces the closing date.
+  const endedAt = validEnd ? end : validStart ? date : null;
+  const canRecordFeedback = Boolean(endedAt && endedAt.getTime() <= Date.now());
 
   return (
     <div className="event-details-view">
@@ -356,6 +353,9 @@ function EventDetail() {
               {record.status ?? "unknown"}
             </SoftBadge>
             <OriginBadge origin={record.data_origin} />
+            {isDirector && record.allocate_all_agents ? (
+              <SoftBadge tone="info">All agents</SoftBadge>
+            ) : null}
           </div>
           <h1>{record.event_name}</h1>
           {record.description && <p>{record.description}</p>}
@@ -837,6 +837,7 @@ function EventDetail() {
       <AttendeeDrawer
         booking={activeBooking}
         open={Boolean(active)}
+        canRecordFeedback={canRecordFeedback}
         onOpenChange={(open) => {
           if (!open) setActive(null);
         }}

@@ -30,7 +30,8 @@ import { FilterChips } from "@/components/filter-chips";
 import { EmptyState, ErrorState, LoadingCards, LoadingRows } from "@/components/data-states";
 import { IntentBadge, SoftBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
-import { useActivity, useBookings, useCallbacks, useEvents } from "@/lib/queries";
+import { CallFigures, PersonTable } from "@/components/event-stats";
+import { useActivity, useBookings, useCallbacks, useEvents, useStats } from "@/lib/queries";
 import {
   RANGE_OPTIONS,
   filterEventsByRange,
@@ -109,6 +110,7 @@ function GoldSprig() {
 
 function Dashboard() {
   const [range, setRange] = useState<RangeKey>("30");
+  const stats = useStats(range);
   const [workloadWidth, setWorkloadWidth] = useState(0);
   const events = useEvents();
   const bookings = useBookings();
@@ -714,6 +716,30 @@ function Dashboard() {
               </div>
             </section>
           </div>
+
+          <section className="dashboard-calls space-y-4" aria-labelledby="dashboard-calls-heading">
+            <div>
+              <h2 id="dashboard-calls-heading" className="text-sm font-semibold text-foreground">
+                Event calls
+              </h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Zoom calls, outcomes and feedback for the events in{" "}
+                {RANGE_OPTIONS.find((option) => option.key === range)?.label.toLowerCase()}, in
+                total and per agent.
+              </p>
+            </div>
+            {stats.error ? (
+              <ErrorState
+                message={(stats.error as Error).message}
+                onRetry={() => stats.refetch()}
+              />
+            ) : stats.data ? (
+              <CallFigures figures={stats.data.calls} />
+            ) : (
+              <LoadingCards count={5} />
+            )}
+            <PersonTable rows={stats.data?.by_person ?? []} loading={stats.isLoading} />
+          </section>
         </div>
       )}
     </div>

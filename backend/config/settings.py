@@ -154,20 +154,9 @@ USE_TZ = True
 STATIC_URL = 'static/'
 
 
-# Email
-# https://docs.djangoproject.com/en/6.1/topics/email/#topic-email-configuration
-
-MAILERS = {
-    'default': {
-        'BACKEND': 'django.core.mail.backends.console.EmailBackend',
-    },
-}
-
-
 # Staged Django API: the existing React/Supabase application is not switched.
 AUTH_USER_MODEL = 'accounts.User'
 DJANGO_API_ENABLED = os.environ.get('DJANGO_API_ENABLED', 'false').lower() == 'true'
-SHEETS_SYNC_ENABLED = os.environ.get('SHEETS_SYNC_ENABLED', 'false').lower() == 'true'
 DEBUG = os.environ.get('DJANGO_DEBUG', 'true').lower() == 'true'
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', SECRET_KEY)
 if not DEBUG and not os.environ.get('DJANGO_SECRET_KEY'):
@@ -185,25 +174,32 @@ SESSION_COOKIE_SAMESITE = 'Lax'
 SESSION_COOKIE_AGE = 60 * 60 * 12
 SESSION_COOKIE_NAME = 'events_sessionid'
 CSRF_COOKIE_NAME = 'events_csrftoken'
-PASSWORD_RESET_TIMEOUT = 60 * 60
-PASSWORD_RESET_EMAIL_ENABLED = os.environ.get('PASSWORD_RESET_EMAIL_ENABLED', 'false').lower() == 'true'
-DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'events@localhost')
-MAILERS = {'default': {
-    'BACKEND': 'django.core.mail.backends.smtp.EmailBackend',
-    'OPTIONS': {
-        'host': os.environ.get('SMTP_HOST', 'localhost'),
-        'port': int(os.environ.get('SMTP_PORT', '587')),
-        'username': os.environ.get('SMTP_USERNAME', ''),
-        'password': os.environ.get('SMTP_PASSWORD', ''),
-        'use_tls': True,
-        'timeout': 10,
-    },
-}}
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': ['rest_framework.authentication.SessionAuthentication'],
-    'DEFAULT_PERMISSION_CLASSES': ['api_events.permissions.ActiveStaff'],
-    'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
-    'PAGE_SIZE': 100,
+    'DEFAULT_PERMISSION_CLASSES': ['api_events.permissions.ActiveUser'],
+    'DEFAULT_PAGINATION_CLASS': 'api_events.pagination.Pagination',
     'DEFAULT_RENDERER_CLASSES': ['rest_framework.renderers.JSONRenderer'],
-    'DEFAULT_THROTTLE_RATES': {'auth': '10/minute'},
+    'DEFAULT_THROTTLE_RATES': {'auth': '30/minute'},
 }
+
+# Entry from the Communication Centre. Nobody signs in to Events directly: the
+# Communication Centre signs a one-time pass with EVENTS_ENTRY_SECRET and
+# links to /api/v1/auth/enter/?pass=...; both systems hold the same secret.
+EVENTS_ENTRY_SECRET = os.environ.get('EVENTS_ENTRY_SECRET', '')
+# Where people are sent to sign in (the Communication Centre).
+COMMUNICATION_CENTRE_URL = os.environ.get('COMMUNICATION_CENTRE_URL', '').rstrip('/')
+
+# Server-to-server calls from the Communication Centre to /api/v1/integration/...
+# (its worker's sync every cycle, the Today page and the director panel) carry
+# this key in X-Integration-Key; both systems hold the same value.
+EVENTS_INTEGRATION_KEY = os.environ.get('EVENTS_INTEGRATION_KEY', '')
+
+# Calling windows, in the events' local time zone.
+EVENTS_TIME_ZONE = os.environ.get('EVENTS_TIME_ZONE', 'Europe/London')
+# Confirmation calls open this many calendar days before the event, moved back
+# to the previous working day when that falls on a weekend or holiday.
+EVENTS_CALL_DAYS_BEFORE = int(os.environ.get('EVENTS_CALL_DAYS_BEFORE', '2'))
+# Optional feedback calls stay open this many days after the event.
+EVENTS_FEEDBACK_DAYS = int(os.environ.get('EVENTS_FEEDBACK_DAYS', '7'))
+# Bank holidays as comma-separated ISO dates, e.g. 2026-12-25,2026-12-28.
+EVENTS_HOLIDAYS = [value.strip() for value in os.environ.get('EVENTS_HOLIDAYS', '').split(',') if value.strip()]

@@ -1,15 +1,32 @@
 import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
 
-import { supabase } from "@/integrations/supabase/client";
 import { AppShell } from "@/components/app-shell";
 import { ErrorState } from "@/components/data-states";
+import { meQuery } from "@/hooks/use-auth";
+import { ApiError } from "@/lib/api";
+
+/** Pages that only directors use; agents are sent to their call list. The API
+ * enforces the same rule, so this only saves an agent a page of errors. */
+const DIRECTOR_PATHS = ["/dashboard", "/people", "/reports", "/admin"];
 
 export const Route = createFileRoute("/_authenticated")({
-  ssr: false,
-  beforeLoad: async () => {
-    const { data, error } = await supabase.auth.getUser();
-    if (error || !data.user) throw redirect({ to: "/", reloadDocument: true });
-    return { user: data.user };
+  beforeLoad: async ({ context, location }) => {
+    let me;
+    try {
+      me = await context.queryClient.ensureQueryData(meQuery);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 403) {
+        throw redirect({ to: "/signed-out", search: { reason: "signed_out" } });
+      }
+      throw error;
+    }
+    if (
+      me.role !== "director" &&
+      DIRECTOR_PATHS.some((path) => location.pathname.startsWith(path))
+    ) {
+      throw redirect({ to: "/my-calls" });
+    }
+    return { me };
   },
   component: () => (
     <AppShell>

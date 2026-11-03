@@ -11,9 +11,12 @@ import {
   ChevronDown,
   Clock,
   MessageSquarePlus,
+  MessageSquareHeart,
+  Play,
   Plus,
   FileText,
   RotateCcw,
+  Star,
   UserCheck,
   UserX,
 } from "lucide-react";
@@ -34,7 +37,14 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { AttendanceBadge, IntentBadge, OriginBadge, SoftBadge } from "@/components/status-badge";
-import { CallbackDialog, NoteDialog, refFor } from "@/components/attendee-actions";
+import {
+  CallButton,
+  CallbackDialog,
+  FEEDBACK_OUTCOMES,
+  FeedbackDialog,
+  NoteDialog,
+  refFor,
+} from "@/components/attendee-actions";
 import { EmptyState, ErrorState, LoadingRows } from "@/components/data-states";
 import {
   formatDateTime,
@@ -43,7 +53,9 @@ import {
   INTENT_LABELS,
   ATTENDANCE_LABELS,
 } from "@/lib/domain";
-import { useActivity, useBookingCallbacks, useNotes } from "@/lib/queries";
+import { useAuthConfig } from "@/hooks/use-auth";
+import { useActivity, useBookingCallbacks, useBookingCalls, useNotes } from "@/lib/queries";
+import type { EventCallRecord } from "@/lib/queries";
 import { useSetIntent, useSetAttendance, useUndoIntent } from "@/lib/mutations";
 import type { BookingRecord, ActivityRecord } from "@/lib/queries";
 import type { AttendanceIntent } from "@/lib/domain";
@@ -57,7 +69,102 @@ const ACTION_LABELS: Record<string, string> = {
   callback_scheduled: "Call back scheduled",
   callback_completed: "Call back completed",
   callback_rescheduled: "Call back rescheduled",
+  callback_cancelled: "Call back cancelled",
+  feedback_recorded: "Feedback call recorded",
+  call_dialled: "Called through Zoom Phone",
+  call_matched: "Zoom call recorded",
 };
+
+const CALL_RESULTS: Record<string, string> = {
+  answered: "Answered",
+  no_answer: "No answer",
+  missed: "Missed",
+  busy: "Busy",
+  voicemail: "Voicemail",
+  rejected: "Rejected",
+  cut_off: "Cut off",
+};
+
+const TRANSCRIPTS: Record<string, string> = {
+  pending: "Transcript on its way",
+  disabled: "Transcription switched off",
+  unavailable: "No transcript from Zoom",
+  error: "Transcript could not be fetched",
+};
+
+function minutes(seconds: number | null) {
+  if (!seconds) return "";
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+}
+
+/** The Communication Centre's player: an absolute link, or a path on the Communication Centre's address. */
+function audioLink(url: string, base: string | undefined) {
+  if (url.startsWith("https://")) return url;
+  if (url.startsWith("/") && base) {
+    try {
+      return new URL(url, base).toString();
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+function CallRow({ call, base }: { call: EventCallRecord; base: string | undefined }) {
+  const status =
+    call.status === "pending"
+      ? "Waiting for Zoom"
+      : call.status === "unmatched"
+        ? "No Zoom call found"
+        : (CALL_RESULTS[call.result] ?? call.result);
+  const tone =
+    call.status === "matched" && call.result === "answered"
+      ? "success"
+      : call.status === "pending"
+        ? "info"
+        : "neutral";
+  return (
+    <li>
+      <span className="attendee-callback-icon">
+        <Phone />
+      </span>
+      <div>
+        <p>
+          {formatDateTime(call.started_at ?? call.dialled_at)}
+          {call.duration_seconds ? ` · ${minutes(call.duration_seconds)}` : ""}
+        </p>
+        <small>
+          {call.agent_name ?? "Agent"} · {call.number}
+        </small>
+        {call.recordings.length > 0 && (
+          <div className="mt-1.5 flex flex-wrap gap-2">
+            {call.recordings.map((recording, index) => {
+              const href = audioLink(recording.audio_url, base);
+              return href ? (
+                <Button key={recording.id} asChild size="sm" variant="outline">
+                  <a href={href} target="_blank" rel="noopener">
+                    <Play /> Play recording{call.recordings.length > 1 ? ` ${index + 1}` : ""}
+                  </a>
+                </Button>
+              ) : null;
+            })}
+          </div>
+        )}
+        {call.transcript_text ? (
+          <details className="mt-1.5">
+            <summary className="cursor-pointer text-sm font-medium">Transcript</summary>
+            <p className="mt-1 whitespace-pre-wrap text-sm text-muted-foreground">
+              {call.transcript_text}
+            </p>
+          </details>
+        ) : TRANSCRIPTS[call.transcript_status] ? (
+          <small className="block">{TRANSCRIPTS[call.transcript_status]}</small>
+        ) : null}
+      </div>
+      <SoftBadge tone={tone}>{status}</SoftBadge>
+    </li>
+  );
+}
 
 function Field({
   icon,
@@ -119,6 +226,16 @@ function activityPresentation(item: ActivityRecord) {
     return { icon: <RotateCcw />, tone: "neutral", status: "Reverted" } as const;
   if (item.action === "note_added")
     return { icon: <FileText />, tone: "lavender", status: "Saved" } as const;
+  if (item.action === "feedback_recorded")
+    return { icon: <MessageSquareHeart />, tone: "lavender", status: "Feedback" } as const;
+  if (item.action === "call_dialled")
+    return { icon: <Phone />, tone: "neutral", status: "Dialled" } as const;
+  if (item.action === "call_matched")
+    return {
+      icon: <Phone />,
+      tone: item.detail?.["result"] === "answered" ? "success" : "neutral",
+      status: CALL_RESULTS[String(item.detail?.["result"] ?? "")] ?? "Recorded",
+    } as const;
   return { icon: <Clock />, tone: "neutral", status: "Recorded" } as const;
 }
 
@@ -126,24 +243,31 @@ export function AttendeeDrawer({
   booking,
   open,
   onOpenChange,
+  canRecordFeedback = false,
 }: {
   booking: BookingRecord | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** The event has ended, so the optional feedback call can be recorded. */
+  canRecordFeedback?: boolean;
 }) {
   const notes = useNotes(booking?.id);
   const activity = useActivity({ bookingId: booking?.id, limit: 40 });
   const callbacks = useBookingCallbacks(booking?.id);
+  const calls = useBookingCalls(booking?.id);
+  const config = useAuthConfig();
   const setIntent = useSetIntent();
   const setAttendance = useSetAttendance();
   const undoIntent = useUndoIntent();
   const [tab, setTab] = useState("history");
   const [noteOpen, setNoteOpen] = useState(false);
   const [callbackOpen, setCallbackOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   useEffect(() => {
     setTab("history");
     setNoteOpen(false);
     setCallbackOpen(false);
+    setFeedbackOpen(false);
   }, [booking?.id]);
   const name = booking?.person.full_name ?? booking?.person.email ?? "Attendee";
   const raw = Object.entries(booking?.raw_payload ?? {});
@@ -210,7 +334,7 @@ export function AttendeeDrawer({
         />
       ) : (callbacks.data ?? []).length ? (
         <ul className="attendee-callback-list">
-          {callbacks.data!.map((task: any) => (
+          {callbacks.data!.map((task) => (
             <li key={task.id}>
               <span className="attendee-callback-icon">
                 <CalendarClock />
@@ -239,6 +363,85 @@ export function AttendeeDrawer({
     </section>
   );
 
+  const callsSection = () => (
+    <section className="attendee-section attendee-callbacks" aria-label="Zoom calls">
+      <div className="attendee-section-heading">
+        <h3>
+          <Phone /> Zoom calls
+        </h3>
+      </div>
+      {calls.isLoading ? (
+        <LoadingRows rows={2} />
+      ) : calls.error ? (
+        <ErrorState message={(calls.error as Error).message} onRetry={() => calls.refetch()} />
+      ) : (calls.data ?? []).length ? (
+        <ul className="attendee-callback-list">
+          {calls.data!.map((call) => (
+            <CallRow key={call.id} call={call} base={config.data?.sign_in_url} />
+          ))}
+        </ul>
+      ) : (
+        <div className="attendee-callback-empty">
+          <Phone />
+          <p>
+            No calls yet
+            <small>
+              Calls made with Call appear here with their result, recording and transcript.
+            </small>
+          </p>
+        </div>
+      )}
+    </section>
+  );
+
+  const feedbackSection = () => {
+    const feedback = booking?.feedback ?? null;
+    const outcomeLabel = FEEDBACK_OUTCOMES.find(
+      (option) => option.value === feedback?.outcome,
+    )?.label;
+    return (
+      <section className="attendee-section attendee-notes" aria-label="Feedback call">
+        <div className="attendee-section-heading">
+          <h3>
+            <MessageSquareHeart /> Feedback call
+          </h3>
+          {canRecordFeedback ? (
+            <Button variant="ghost" onClick={() => setFeedbackOpen(true)}>
+              <Plus /> {feedback ? "Update feedback" : "Record feedback"}
+            </Button>
+          ) : null}
+        </div>
+        {feedback ? (
+          <ul className="attendee-note-list">
+            <li>
+              <p>
+                {outcomeLabel}
+                {feedback.rating ? (
+                  <span
+                    className="ml-2 inline-flex items-center gap-0.5 align-middle"
+                    aria-label={`${feedback.rating} out of 5`}
+                  >
+                    {Array.from({ length: feedback.rating }).map((_, index) => (
+                      <Star key={index} className="size-3.5 fill-current text-warning" />
+                    ))}
+                  </span>
+                ) : null}
+              </p>
+              {feedback.comment ? <p>{feedback.comment}</p> : null}
+              <small>{formatDateTime(feedback.called_at)}</small>
+            </li>
+          </ul>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            {canRecordFeedback
+              ? "Optional: call after the event and record a 1–5 rating with a comment."
+              : "Feedback calls open once the event has ended."}
+          </p>
+        )}
+      </section>
+    );
+  };
+
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="attendee-details-drawer scrollbar-slim">
@@ -260,6 +463,11 @@ export function AttendeeDrawer({
             </SheetHeader>
             <div className="attendee-drawer-body">
               <div className="attendee-drawer-actions">
+                <CallButton
+                  bookingId={booking.id}
+                  attendeeName={name}
+                  hasPhone={Boolean(booking.person.phone)}
+                />
                 <Button
                   className="attendee-confirm"
                   disabled={busy}
@@ -380,7 +588,9 @@ export function AttendeeDrawer({
                 <TabsList aria-label="Attendee information">
                   <TabsTrigger value="history">History</TabsTrigger>
                   <TabsTrigger value="notes">Notes</TabsTrigger>
+                  <TabsTrigger value="calls">Calls</TabsTrigger>
                   <TabsTrigger value="callbacks">Call backs</TabsTrigger>
+                  <TabsTrigger value="feedback">Feedback</TabsTrigger>
                   <TabsTrigger value="raw">Source data</TabsTrigger>
                 </TabsList>
                 <TabsContent value="history">
@@ -431,11 +641,14 @@ export function AttendeeDrawer({
                       </ol>
                     )}
                   </section>
+                  {callsSection()}
                   {noteSection()}
                   {callbackSection()}
                 </TabsContent>
                 <TabsContent value="notes">{noteSection()}</TabsContent>
+                <TabsContent value="calls">{callsSection()}</TabsContent>
                 <TabsContent value="callbacks">{callbackSection()}</TabsContent>
+                <TabsContent value="feedback">{feedbackSection()}</TabsContent>
                 <TabsContent value="raw">
                   <section className="attendee-section attendee-source-data">
                     <h3>Source data</h3>
@@ -451,7 +664,7 @@ export function AttendeeDrawer({
                       )}
                     </div>
 
-                    <p>Read-only registration data from the source spreadsheet.</p>
+                    <p>Read-only booking data from Eventbrite.</p>
                     <dl>
                       {raw.length === 0 ? (
                         <div>No source payload stored.</div>
@@ -486,6 +699,16 @@ export function AttendeeDrawer({
               ref={refFor(booking)}
               attendeeName={name}
             />
+            {feedbackOpen ? (
+              <FeedbackDialog
+                key={`feedback-${booking.id}`}
+                open={feedbackOpen}
+                onOpenChange={setFeedbackOpen}
+                ref={refFor(booking)}
+                attendeeName={name}
+                current={booking.feedback}
+              />
+            ) : null}
           </>
         ) : null}
       </SheetContent>

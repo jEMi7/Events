@@ -1,11 +1,5 @@
 export type AttendanceIntent =
-  | "not_contacted"
-  | "confirmed"
-  | "declined"
-  | "maybe"
-  | "no_answer"
-  | "call_back"
-  | "cancelled";
+  "not_contacted" | "confirmed" | "declined" | "maybe" | "no_answer" | "call_back" | "cancelled";
 
 export type ActualAttendance = "unknown" | "attended" | "absent";
 
@@ -137,4 +131,12 @@ export function initials(name?: string | null) {
     .slice(0, 2)
     .map((part) => part[0]?.toUpperCase() ?? "")
     .join("");
+}
+
+/** Talk time as "1h 05m" or "4m 30s". */
+export function talkTime(seconds: number) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  if (hours) return `${hours}h ${String(minutes).padStart(2, "0")}m`;
+  return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
 }

@@ -1,7 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 
-import { supabase } from "@/integrations/supabase/client";
+import { api, fetchAll } from "./api";
+import type { Page } from "./api";
 import type { ActualAttendance, AttendanceIntent } from "./domain";
+
+// The API already limits agents to their allocated events with an open
+// calling window, so every list below is automatically "what I may see".
 
 export type EventRecord = {
   id: string;
@@ -17,6 +21,7 @@ export type EventRecord = {
   raw_payload: Record<string, unknown> | null;
   data_origin: string;
   last_synced_at: string | null;
+  allocate_all_agents: boolean;
 };
 
 export type OperationalStatus = {
@@ -26,6 +31,25 @@ export type OperationalStatus = {
   last_contacted_by: string | null;
   callback_at: string | null;
   assigned_to: string | null;
+  version: number;
+};
+
+export type FeedbackOutcome = "answered" | "no_answer" | "declined";
+
+export type FeedbackRecord = {
+  outcome: FeedbackOutcome;
+  rating: number | null;
+  comment: string;
+  called_at: string;
+};
+
+export type EventSummary = {
+  id: string;
+  event_name: string;
+  start_at: string | null;
+  end_at: string | null;
+  timezone: string | null;
+  status: string | null;
 };
 
 export type BookingRecord = {
@@ -47,6 +71,7 @@ export type BookingRecord = {
     job_title: string | null;
   };
   status: OperationalStatus;
+  feedback: FeedbackRecord | null;
 };
 
 const DEFAULT_STATUS: OperationalStatus = {
@@ -56,60 +81,46 @@ const DEFAULT_STATUS: OperationalStatus = {
   last_contacted_by: null,
   callback_at: null,
   assigned_to: null,
+  version: 0,
 };
 
-function one<T>(value: T | T[] | null | undefined): T | null {
-  if (Array.isArray(value)) return value[0] ?? null;
-  return value ?? null;
-}
+type ApiPerson = { id: string; full_name: string; email: string; phone: string; job_title: string };
+type ApiBooking = Omit<BookingRecord, "person" | "status" | "person_id"> & {
+  event_summary: EventSummary;
+  person: ApiPerson;
+  status: Partial<OperationalStatus> | null;
+};
 
-const BOOKING_SELECT = `
-  id, booking_key, event_id, person_id, booking_status, source_account,
-  source_attendee_id, meeting_url, raw_payload, data_origin,
-  people!inner ( id, full_name, email, phone, job_title ),
-  attendee_operational_statuses (
-    attendance_intent, actual_attendance, last_contacted_at,
-    last_contacted_by, callback_at, assigned_to
-  )
-`;
+const blank = (value: string | null | undefined) => (value ? value : null);
 
-function shapeBooking(row: any): BookingRecord {
-  const person = one<any>(row.people);
-  const status = one<any>(row.attendee_operational_statuses);
+function shapeBooking(row: ApiBooking): BookingRecord {
   return {
     id: row.id,
     booking_key: row.booking_key,
     event_id: row.event_id,
-    person_id: row.person_id,
-    booking_status: row.booking_status,
-    source_account: row.source_account,
-    source_attendee_id: row.source_attendee_id,
-    meeting_url: row.meeting_url,
+    person_id: row.person.id,
+    booking_status: blank(row.booking_status),
+    source_account: blank(row.source_account),
+    source_attendee_id: blank(row.source_attendee_id),
+    meeting_url: blank(row.meeting_url),
     raw_payload: row.raw_payload,
     data_origin: row.data_origin,
     person: {
-      id: person?.id ?? row.person_id,
-      full_name: person?.full_name ?? null,
-      email: person?.email ?? null,
-      phone: person?.phone ?? null,
-      job_title: person?.job_title ?? null,
+      id: row.person.id,
+      full_name: blank(row.person.full_name),
+      email: blank(row.person.email),
+      phone: blank(row.person.phone),
+      job_title: blank(row.person.job_title),
     },
-    status: status ? { ...DEFAULT_STATUS, ...status } : DEFAULT_STATUS,
+    status: { ...DEFAULT_STATUS, ...(row.status ?? {}) },
+    feedback: row.feedback,
   };
 }
 
 export function useEvents() {
   return useQuery({
     queryKey: ["events"],
-    queryFn: async (): Promise<EventRecord[]> => {
-      const { data, error } = await supabase
-        .from("events")
-        .select("*")
-        .order("start_at", { ascending: true, nullsFirst: false })
-        .limit(1000);
-      if (error) throw error;
-      return (data ?? []) as unknown as EventRecord[];
-    },
+    queryFn: () => fetchAll<EventRecord>("events/", { ordering: "start_at" }),
   });
 }
 
@@ -117,15 +128,7 @@ export function useEvent(eventId: string) {
   return useQuery({
     queryKey: ["event", eventId],
     enabled: Boolean(eventId),
-    queryFn: async (): Promise<EventRecord | null> => {
-      const { data, error } = await supabase
-        .from("events")
-        .select("*")
-        .eq("id", eventId)
-        .maybeSingle();
-      if (error) throw error;
-      return (data ?? null) as unknown as EventRecord | null;
-    },
+    queryFn: () => api<EventRecord>(`events/${eventId}/`),
   });
 }
 
@@ -133,29 +136,20 @@ export function useEvent(eventId: string) {
 export function useBookings(eventId?: string) {
   return useQuery({
     queryKey: ["bookings", eventId ?? "all"],
-    queryFn: async (): Promise<BookingRecord[]> => {
-      let request = supabase.from("event_bookings").select(BOOKING_SELECT).limit(8000);
-      if (eventId) request = request.eq("event_id", eventId);
-      const { data, error } = await request;
-      if (error) throw error;
-      return (data ?? []).map(shapeBooking);
-    },
+    queryFn: async (): Promise<BookingRecord[]> =>
+      (await fetchAll<ApiBooking>("registrations/", { event_id: eventId })).map(shapeBooking),
   });
 }
 
 /** Contact attempts (intent changes) per booking for one event, for exports. */
 export async function fetchContactAttempts(eventId: string): Promise<Record<string, number>> {
-  const { data, error } = await supabase
-    .from("activity_log")
-    .select("booking_id")
-    .eq("event_id", eventId)
-    .eq("action", "intent_updated")
-    .limit(20000);
-  if (error) throw error;
+  const rows = await fetchAll<{ booking: string | null }>("activities/", {
+    event_id: eventId,
+    action: "intent_updated",
+  });
   const counts: Record<string, number> = {};
-  for (const row of data ?? []) {
-    const id = (row as { booking_id: string | null }).booking_id;
-    if (id) counts[id] = (counts[id] ?? 0) + 1;
+  for (const row of rows) {
+    if (row.booking) counts[row.booking] = (counts[row.booking] ?? 0) + 1;
   }
   return counts;
 }
@@ -164,25 +158,11 @@ export function usePersonBookings(personId: string) {
   return useQuery({
     queryKey: ["person-bookings", personId],
     enabled: Boolean(personId),
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("event_bookings")
-        .select(
-          `${BOOKING_SELECT}, events!inner ( id, event_name, start_at, timezone, status )`,
-        )
-        .eq("person_id", personId);
-      if (error) throw error;
-      return (data ?? []).map((row: any) => ({
+    queryFn: async () =>
+      (await fetchAll<ApiBooking>("registrations/", { person_id: personId })).map((row) => ({
         ...shapeBooking(row),
-        event: one<any>(row.events) as {
-          id: string;
-          event_name: string;
-          start_at: string | null;
-          timezone: string | null;
-          status: string | null;
-        },
-      }));
-    },
+        event: row.event_summary,
+      })),
   });
 }
 
@@ -196,38 +176,31 @@ export type PersonRecord = {
   created_at: string;
 };
 
+function shapePerson(row: PersonRecord): PersonRecord {
+  return {
+    ...row,
+    full_name: blank(row.full_name),
+    email: blank(row.email),
+    phone: blank(row.phone),
+    job_title: blank(row.job_title),
+  };
+}
+
 export function usePeople(search: string) {
   return useQuery({
     queryKey: ["people", search],
     queryFn: async (): Promise<PersonRecord[]> => {
-      let request = supabase
-        .from("people")
-        .select("id, full_name, email, phone, job_title, identity_key, created_at")
-        .order("full_name", { ascending: true })
-        .limit(300);
-      const term = search.trim();
-      if (term) {
-        const safe = term.replace(/[%,()]/g, " ");
-        request = request.or(
-          `full_name.ilike.%${safe}%,email.ilike.%${safe}%,phone.ilike.%${safe}%`,
-        );
-      }
-      const { data, error } = await request;
-      if (error) throw error;
-      return (data ?? []) as unknown as PersonRecord[];
+      const page = await api<Page<PersonRecord>>("people/", {
+        query: { search: search.trim(), ordering: "full_name", page_size: 300 },
+      });
+      return page.results.map(shapePerson);
     },
   });
 }
 
-/** Every person in the dataset, ignoring search — used for the People export. */
+/** Every person the user may see, ignoring search — used for the People export. */
 export async function fetchPeopleForExport(): Promise<PersonRecord[]> {
-  const { data, error } = await supabase
-    .from("people")
-    .select("id, full_name, email, phone, job_title, identity_key, created_at")
-    .order("full_name", { ascending: true })
-    .limit(5000);
-  if (error) throw error;
-  return (data ?? []) as unknown as PersonRecord[];
+  return (await fetchAll<PersonRecord>("people/", { ordering: "full_name" })).map(shapePerson);
 }
 
 export type ActivityRecord = {
@@ -245,6 +218,21 @@ export type ActivityRecord = {
   event: { event_name: string | null } | null;
 };
 
+type ApiActivity = {
+  id: string;
+  action: string;
+  note: string;
+  detail: Record<string, unknown> | null;
+  created_at: string;
+  actor: string | null;
+  booking: string | null;
+  event: string | null;
+  person: string | null;
+  actor_name: string | null;
+  person_name: string | null;
+  event_name: string | null;
+};
+
 export function useActivity(
   options: { bookingId?: string | undefined; personId?: string | undefined; limit?: number } = {},
 ) {
@@ -252,24 +240,23 @@ export function useActivity(
   return useQuery({
     queryKey: ["activity", bookingId ?? null, personId ?? null, limit],
     queryFn: async (): Promise<ActivityRecord[]> => {
-      let request = supabase
-        .from("activity_log")
-        .select(
-          `id, action, note, detail, created_at, actor_id, booking_id, event_id, person_id,
-           profiles:actor_id ( full_name ), people:person_id ( full_name ), events:event_id ( event_name )`,
-        )
-        .order("created_at", { ascending: false })
-        .limit(limit);
-      if (bookingId) request = request.eq("booking_id", bookingId);
-      if (personId) request = request.eq("person_id", personId);
-      const { data, error } = await request;
-      if (error) throw error;
-      return (data ?? []).map((row: any) => ({
-        ...row,
-        actor: one<any>(row.profiles),
-        person: one<any>(row.people),
-        event: one<any>(row.events),
-      })) as ActivityRecord[];
+      const page = await api<Page<ApiActivity>>("activities/", {
+        query: { booking_id: bookingId, person_id: personId, page_size: limit },
+      });
+      return page.results.map((row) => ({
+        id: row.id,
+        action: row.action,
+        note: blank(row.note),
+        detail: row.detail,
+        created_at: row.created_at,
+        actor_id: row.actor,
+        booking_id: row.booking,
+        event_id: row.event,
+        person_id: row.person,
+        actor: row.actor_name ? { full_name: row.actor_name } : null,
+        person: row.person_name ? { full_name: row.person_name } : null,
+        event: row.event_name ? { event_name: row.event_name } : null,
+      }));
     },
   });
 }
@@ -287,16 +274,18 @@ export function useNotes(bookingId?: string, personId?: string) {
     queryKey: ["notes", bookingId ?? null, personId ?? null],
     enabled: Boolean(bookingId || personId),
     queryFn: async (): Promise<NoteRecord[]> => {
-      let request = supabase
-        .from("contact_notes")
-        .select("id, body, created_at, created_by, profiles:created_by ( full_name )")
-        .order("created_at", { ascending: false })
-        .limit(100);
-      if (bookingId) request = request.eq("booking_id", bookingId);
-      else if (personId) request = request.eq("person_id", personId);
-      const { data, error } = await request;
-      if (error) throw error;
-      return (data ?? []).map((row: any) => ({ ...row, author: one<any>(row.profiles) }));
+      const page = await api<Page<NoteRecord & { author_name: string | null }>>("notes/", {
+        query: bookingId
+          ? { booking_id: bookingId, page_size: 100 }
+          : { person_id: personId, page_size: 100 },
+      });
+      return page.results.map((row) => ({
+        id: row.id,
+        body: row.body,
+        created_at: row.created_at,
+        created_by: row.created_by,
+        author: row.author_name ? { full_name: row.author_name } : null,
+      }));
     },
   });
 }
@@ -320,44 +309,40 @@ export type CallbackRecord = {
   } | null;
 };
 
+type ApiCallback = {
+  id: string;
+  booking: string;
+  due_at: string;
+  status: CallbackRecord["status"];
+  note: string;
+  owner: string | null;
+  completed_at: string | null;
+  created_at: string;
+  owner_name: string | null;
+  booking_detail: NonNullable<CallbackRecord["booking"]>;
+};
+
+function shapeCallback(row: ApiCallback): CallbackRecord {
+  return {
+    id: row.id,
+    booking_id: row.booking,
+    due_at: row.due_at,
+    status: row.status,
+    note: blank(row.note),
+    owner_id: row.owner,
+    completed_at: row.completed_at,
+    created_at: row.created_at,
+    owner: row.owner_name ? { full_name: row.owner_name } : null,
+    booking: row.booking_detail,
+  };
+}
+
 export function useCallbacks() {
   return useQuery({
     queryKey: ["callbacks"],
-    queryFn: async (): Promise<CallbackRecord[]> => {
-      const { data, error } = await supabase
-        .from("callback_tasks")
-        .select(
-          `id, booking_id, due_at, status, note, owner_id, completed_at, created_at,
-           profiles:owner_id ( full_name ),
-           event_bookings!inner (
-             id, event_id, person_id,
-             people!inner ( full_name, email, phone ),
-             events!inner ( id, event_name, start_at )
-           )`,
-        )
-        // Call backs reverted by Undo stay in the audit trail but must not look
-        // actionable in any of the normal queues or counts.
-        .neq("status", "cancelled")
-        .order("due_at", { ascending: true })
-        .limit(500);
-      if (error) throw error;
-      return (data ?? []).map((row: any) => {
-        const booking = one<any>(row.event_bookings);
-        return {
-          ...row,
-          owner: one<any>(row.profiles),
-          booking: booking
-            ? {
-                id: booking.id,
-                event_id: booking.event_id,
-                person_id: booking.person_id,
-                person: one<any>(booking.people),
-                event: one<any>(booking.events),
-              }
-            : null,
-        } as CallbackRecord;
-      });
-    },
+    // Call backs reverted by Undo stay in the audit trail; the API leaves
+    // cancelled ones out of this list so they never look actionable.
+    queryFn: async () => (await fetchAll<ApiCallback>("follow-ups/")).map(shapeCallback),
   });
 }
 
@@ -365,16 +350,152 @@ export function useBookingCallbacks(bookingId?: string) {
   return useQuery({
     queryKey: ["booking-callbacks", bookingId],
     enabled: Boolean(bookingId),
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("callback_tasks")
-        .select("id, due_at, status, note, owner_id, completed_at, profiles:owner_id ( full_name )")
-        .eq("booking_id", bookingId!)
-        .neq("status", "cancelled")
-        .order("due_at", { ascending: true });
-      if (error) throw error;
-      return (data ?? []).map((row: any) => ({ ...row, owner: one<any>(row.profiles) }));
-    },
+    queryFn: async () =>
+      (await fetchAll<ApiCallback>("follow-ups/", { booking_id: bookingId })).map(shapeCallback),
+  });
+}
+
+export type EventCallRecording = {
+  id: number;
+  duration_seconds: number | null;
+  transcript_status: string;
+  /** The Communication Centre's player (it plays only to a director or the agent on the call). */
+  audio_url: string;
+};
+
+/** A press of Call and, once the Communication Centre has matched it, the Zoom call it became. */
+export type EventCallRecord = {
+  id: string;
+  booking: string;
+  agent: string;
+  agent_name: string | null;
+  number: string;
+  dialled_at: string;
+  status: "pending" | "matched" | "unmatched";
+  result: string;
+  started_at: string | null;
+  duration_seconds: number | null;
+  recordings: EventCallRecording[];
+  transcript_status: string;
+  transcript_text: string;
+};
+
+export function useBookingCalls(bookingId?: string) {
+  return useQuery({
+    queryKey: ["calls", bookingId],
+    enabled: Boolean(bookingId),
+    queryFn: () => fetchAll<EventCallRecord>("calls/", { booking_id: bookingId }),
+    // Zoom results arrive with the Communication Centre's next cycle (about five minutes).
+    refetchInterval: 60 * 1000,
+  });
+}
+
+export type StaffMember = {
+  id: string;
+  cc_user_id: number | null;
+  full_name: string;
+  email: string;
+  role: "director" | "agent";
+  status: string;
+};
+
+export function useStaffDirectory() {
+  return useQuery({
+    queryKey: ["staff-directory"],
+    staleTime: 5 * 60 * 1000,
+    queryFn: () => fetchAll<StaffMember>("users/", { status: "active" }),
+  });
+}
+
+export function useAgents() {
+  return useQuery({
+    queryKey: ["agents"],
+    queryFn: () => fetchAll<StaffMember>("users/", { role: "agent" }),
+  });
+}
+
+export type CallTask = {
+  event_id: string;
+  event_name: string;
+  start_at: string;
+  end_at: string | null;
+  meeting_url: string;
+  phase: "confirmation" | "feedback";
+  required: boolean;
+  calls_open_at: string;
+  feedback_open: boolean;
+  feedback_closes_at: string;
+  allocation: { all_agents: boolean; agents: number };
+  booked: number;
+  to_call: number;
+  confirmed: number;
+  declined: number;
+  attended: number;
+  absent: number;
+  feedback_recorded: number;
+};
+
+/** Calls, outcomes and feedback (backend api_events/stats.py). Outcomes count the bookings whose latest outcome the
+ * person recorded; answered calls are as Zoom reported them. */
+export type StatsFigures = {
+  dialled: number;
+  answered: number;
+  talk_seconds: number;
+  answer_rate: number;
+  contacted: number;
+  confirmed: number;
+  declined: number;
+  confirmed_rate: number;
+  feedback: number;
+  average_rating: number | null;
+};
+
+export type PersonStats = StatsFigures & { id: string; name: string; role: string };
+
+export type FeedbackComment = {
+  id: string;
+  event_id: string;
+  event_name: string;
+  person_name: string;
+  rating: number | null;
+  comment: string;
+  called_at: string;
+  called_by: string;
+};
+
+export type FeedbackReport = {
+  answered: number;
+  no_answer: number;
+  declined: number;
+  average_rating: number | null;
+  ratings: { rating: number; count: number }[];
+  comments: FeedbackComment[];
+};
+
+export type StatsResponse = {
+  calls: StatsFigures;
+  by_person: PersonStats[];
+  feedback: FeedbackReport;
+};
+
+/** Directors only: the figures for the events in a date range (and optionally one event). */
+export function useStats(range: string, eventId = "all") {
+  const params = new URLSearchParams({ range });
+  if (eventId !== "all") params.set("event_id", eventId);
+  return useQuery({
+    queryKey: ["stats", range, eventId],
+    queryFn: () => api<StatsResponse>(`stats/?${params}`),
+    refetchInterval: 60 * 1000,
+  });
+}
+
+export type MyNumbers = { today: StatsFigures; this_week: StatsFigures; last_week: StatsFigures };
+
+export function useMyCalls() {
+  return useQuery({
+    queryKey: ["my-calls"],
+    queryFn: () => api<{ tasks: CallTask[]; numbers: MyNumbers }>("my/calls/"),
+    refetchInterval: 60 * 1000,
   });
 }
 
@@ -397,43 +518,7 @@ export type SyncRunRecord = {
 export function useSyncRuns() {
   return useQuery({
     queryKey: ["sync-runs"],
-    queryFn: async (): Promise<SyncRunRecord[]> => {
-      const { data, error } = await supabase
-        .from("sync_runs")
-        .select("*")
-        .order("started_at", { ascending: false })
-        .limit(20);
-      if (error) throw error;
-      return (data ?? []) as unknown as SyncRunRecord[];
-    },
-  });
-}
-
-export function useHeaderMappings() {
-  return useQuery({
-    queryKey: ["header-mappings"],
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("header_mappings")
-        .select("id, tab_name, source_header, target_field")
-        .order("tab_name", { ascending: true });
-      if (error) throw error;
-      return data ?? [];
-    },
-  });
-}
-
-export function useStaffDirectory() {
-  return useQuery({
-    queryKey: ["staff-directory"],
-    staleTime: 5 * 60 * 1000,
-    queryFn: async () => {
-      const { data, error } = await supabase
-        .from("profiles")
-        .select("id, full_name, email")
-        .order("full_name", { ascending: true });
-      if (error) throw error;
-      return data ?? [];
-    },
+    queryFn: async () =>
+      (await api<Page<SyncRunRecord>>("sync-runs/", { query: { page_size: 20 } })).results,
   });
 }
