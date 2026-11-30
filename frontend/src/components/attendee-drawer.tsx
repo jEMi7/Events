@@ -195,7 +195,7 @@ export function AttendeeDrawer({
     setCallbackOpen(false);
     setFeedbackOpen(false);
   }, [booking?.id]);
-  const name = booking?.person.full_name ?? booking?.person.email ?? "Attendee";
+  const name = booking?.person.full_name ?? booking?.person.email ?? "Booked person";
   const raw = Object.entries(booking?.raw_payload ?? {});
   const busy = setIntent.isPending || setAttendance.isPending || undoIntent.isPending;
   const canUndo =
@@ -235,7 +235,7 @@ export function AttendeeDrawer({
         </ul>
       ) : (
         <button className="attendee-note-prompt" onClick={() => setNoteOpen(true)}>
-          <MessageSquarePlus /> Add a note about this attendee...
+          <MessageSquarePlus /> Add a note about this person...
         </button>
       )}
     </section>
@@ -282,7 +282,7 @@ export function AttendeeDrawer({
         <div className="attendee-callback-empty">
           <CalendarClock />
           <p>
-            No call backs scheduled<small>Add a call back reminder for this attendee.</small>
+            No call backs scheduled<small>Add a call back reminder for this person.</small>
           </p>
         </div>
       )}
@@ -447,7 +447,7 @@ export function AttendeeDrawer({
                 )}
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button variant="outline" aria-label="More attendee actions">
+                    <Button variant="outline" aria-label="More actions for this person">
                       <MoreHorizontal />
                     </Button>
                   </DropdownMenuTrigger>
@@ -542,7 +542,7 @@ export function AttendeeDrawer({
                 />
               </div>
               <Tabs value={tab} onValueChange={setTab} className="attendee-drawer-tabs">
-                <TabsList aria-label="Attendee information">
+                <TabsList aria-label="Booking information">
                   <TabsTrigger value="history">History</TabsTrigger>
                   <TabsTrigger value="notes">Notes</TabsTrigger>
                   <TabsTrigger value="calls">Calls</TabsTrigger>

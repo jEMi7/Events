@@ -32,6 +32,7 @@ urlpatterns = [
     path('integration/sync/', views.IntegrationSyncView.as_view()),
     path('integration/calls/', views.IntegrationCallsView.as_view()),
     path('integration/zoom-attendance/', views.IntegrationZoomAttendanceView.as_view()),
+    path('integration/recording-emails/', views.IntegrationRecordingEmailsView.as_view()),
     path('integration/allocations/', views.IntegrationAllocationsView.as_view()),
     path('', include(router.urls)),
 ]

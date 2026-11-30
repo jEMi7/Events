@@ -14,7 +14,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts import directory
-from . import allocation, calls, intake, models, reminders, scope, services, stats, windows, worklist, zoom_attendance
+from . import allocation, calls, intake, models, recording_email, reminders, scope, services, stats, windows, worklist, zoom_attendance
 from .permissions import ActiveUser, Director, DirectorWriteUserRead, IntegrationKey
 from .serializers import (
     ActivitySerializer, AttendanceActionSerializer,
@@ -82,6 +82,32 @@ class EventViewSet(MasterViewSet):
 
     def get_queryset(self):
         return scope.events(self.request.user, super().get_queryset())
+
+    def get_permissions(self):
+        if self.action == 'recording_email':
+            return [Director()]
+        return super().get_permissions()
+
+    @action(detail=True, methods=['get', 'post'], url_path='recording-email')
+    def recording_email(self, request, pk=None):
+        """Director only. GET: the booked people and default wording; POST {"subject", "message", "recording_url",
+        "passcode", "booking_ids"}: queue the recording email for the Communication Centre to send."""
+        event = self.get_object()
+        if request.method == 'POST':
+            queued = recording_email.queue(event, request.user, request.data)
+            return Response({**recording_email.draft(event), 'queued': queued}, status=201)
+        return Response(recording_email.draft(event))
+
+    @action(detail=True, methods=['get'], url_path='attendance-export')
+    def attendance_export(self, request, pk=None):
+        """The attendance list as the feedback template wants it: everyone marked attended (joiners matched to a
+        booking, or marked by staff). Unmatched joiners and hosts are not bookings, so they never appear. Read fresh
+        on every export, so a joiner linked later is included next time."""
+        event = self.get_object()
+        rows = (event.registrations.select_related('person').filter(status__actual_attendance=models.ActualAttendance.ATTENDED)
+                .order_by('person__full_name'))
+        return Response({'rows': [{'name': booking.person.full_name, 'email': booking.person.email, 'organization': ''}
+                                  for booking in rows]})
 
     @action(detail=True, methods=['get'])
     def reminders(self, request, pk=None):
@@ -398,7 +424,8 @@ class IntegrationSyncView(IntegrationView):
     The response lists the Zoom dials for the Communication Centre to match
     (``dials``); it posts the matches to integration/calls/. ``meetings`` lists
     the events whose Zoom participant report it should read and post to
-    integration/zoom-attendance/.
+    integration/zoom-attendance/. ``recording_emails`` are the queued recording
+    emails for it to send and report on at integration/recording-emails/.
     """
 
     def post(self, request):
@@ -420,6 +447,7 @@ class IntegrationSyncView(IntegrationView):
         }
         result['dials'] = calls.dials_to_resolve()
         result['meetings'] = zoom_attendance.meetings_to_check()
+        result['recording_emails'] = recording_email.to_send()
         return Response(result)
 
 
@@ -428,6 +456,14 @@ class IntegrationCallsView(IntegrationView):
 
     def post(self, request):
         return Response({'applied': calls.apply_results(request.data.get('calls'))})
+
+
+class IntegrationRecordingEmailsView(IntegrationView):
+    """POST {"results": [{"id", "status": "sent"|"failed"|"dry_run", "detail", "sent_at"}]}: what happened to each
+    queued recording email the Communication Centre sent (see recording_email.py)."""
+
+    def post(self, request):
+        return Response({'applied': recording_email.apply_results(request.data.get('results'))})
 
 
 class IntegrationZoomAttendanceView(IntegrationView):

@@ -52,6 +52,7 @@ DEFAULT_LENGTH = timedelta(hours=3)
 CHECK_LIMIT = 10
 MAX_ROWS = 5000
 # zoom.us/j/<id>, /w/<id> (webinar), /wc/join/<id>, /s/<id> (host start link), on any Zoom subdomain.
+RECORDING_URL = re.compile(r'^https://(?:[a-z0-9-]+\.)*zoom\.us/', re.IGNORECASE)
 MEETING_ID = re.compile(r'^https://(?:[a-z0-9-]+\.)*zoom\.us/(?:j|w|s|wc/join|wc)/(\d{9,12})(?:[/?#]|$)', re.IGNORECASE)
 
 
@@ -333,6 +334,10 @@ def _apply(event, item, now):
     check.status, check.fetched_at = ZoomCheckStatus.FETCHED, now
     check.meeting_uuid = _text(item.get('meeting_uuid'), 64)
     check.meeting_started_at = parse_instant(item['meeting_started_at']) if isinstance(item.get('meeting_started_at'), str) else None
+    recording = _text(item.get('recording_url'), 2048)
+    # Only a Zoom https link prefills the recording email; a later read without one keeps the link found before.
+    if recording and RECORDING_URL.match(recording):
+        check.recording_url, check.recording_passcode = recording, _text(item.get('recording_passcode'), 64)
     found = people(rows)
     check.participants = len(found)
     check.save()

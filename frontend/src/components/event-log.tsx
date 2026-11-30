@@ -101,7 +101,7 @@ export function EventReminders({
           <table className="w-full min-w-[820px] text-left text-sm">
             <thead className="bg-muted/50 text-xs uppercase tracking-[0.08em] text-muted-foreground">
               <tr>
-                {["Attendee", "Email", "Booking", "Day-before reminder", "2-hour reminder"].map(
+                {["Name", "Email", "Booking", "Day-before reminder", "2-hour reminder"].map(
                   (label) => (
                     <th key={label} className="whitespace-nowrap px-3 py-2.5 font-semibold">
                       {label}
@@ -119,7 +119,7 @@ export function EventReminders({
                       onClick={() => onOpen(row.booking_id)}
                       className="focus-ring text-left font-medium text-foreground hover:text-primary"
                     >
-                      {row.name || "Unnamed attendee"}
+                      {row.name || "Unnamed"}
                     </button>
                   </td>
                   <td className="px-3 py-2.5 text-muted-foreground">{row.email || "—"}</td>

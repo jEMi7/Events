@@ -475,7 +475,7 @@ function Dashboard() {
                       />
                       <Bar
                         dataKey="value"
-                        name="Attendees"
+                        name="People"
                         barSize={108}
                         radius={[5, 5, 0, 0]}
                         isAnimationActive={false}
@@ -618,7 +618,7 @@ function Dashboard() {
                       >
                         <div className="min-w-0">
                           <p className="truncate text-sm font-medium text-foreground">
-                            {task.booking?.person?.full_name ?? "Attendee"}
+                            {task.booking?.person?.full_name ?? "Booked person"}
                           </p>
                           <p className="truncate text-xs text-muted-foreground">
                             {task.booking?.event?.event_name ?? "Event"} · due{" "}

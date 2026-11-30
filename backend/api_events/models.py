@@ -347,9 +347,57 @@ class ZoomAttendanceCheck(models.Model):
     attempts = models.PositiveIntegerField(default=0)
     checked_at = models.DateTimeField(default=django_timezone.now)
     fetched_at = models.DateTimeField(null=True, blank=True)
+    # The meeting's Zoom cloud recording share link and passcode, when Zoom has one (prefills the recording email).
+    recording_url = models.URLField(max_length=2048, blank=True)
+    recording_passcode = models.CharField(max_length=64, blank=True)
 
     class Meta:
         constraints = [models.CheckConstraint(condition=Q(status__in=ZoomCheckStatus.values), name='zoom_check_status_valid')]
+
+
+class RecordingEmail(models.Model):
+    """One press of "Email the recording": the wording a director chose and who it went to (recording_email.py)."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    event = models.ForeignKey(Event, on_delete=models.PROTECT, related_name='recording_emails')
+    subject = models.CharField(max_length=180)
+    message = models.TextField()
+    recording_url = models.URLField(max_length=2048)
+    passcode = models.CharField(max_length=64, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    created_at = models.DateTimeField(default=django_timezone.now)
+
+    class Meta:
+        ordering = ['-created_at', 'id']
+
+
+class RecordingEmailStatus(models.TextChoices):
+    QUEUED = 'queued', 'Waiting for the Communication Centre'
+    SENT = 'sent', 'Sent'
+    DRY_RUN = 'dry_run', 'Recorded only (email sending is in dry run)'
+    FAILED = 'failed', 'Not sent'
+
+
+class RecordingEmailRecipient(models.Model):
+    """One booked person's copy. The Communication Centre sends it from its mailbox and reports back."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    batch = models.ForeignKey(RecordingEmail, on_delete=models.PROTECT, related_name='recipients')
+    event = models.ForeignKey(Event, on_delete=models.PROTECT, related_name='+')
+    booking = models.ForeignKey(Registration, on_delete=models.PROTECT, related_name='recording_emails')
+    address = models.CharField(max_length=254)
+    name = models.CharField(max_length=255, blank=True)
+    status = models.CharField(max_length=10, choices=RecordingEmailStatus.choices, default=RecordingEmailStatus.QUEUED)
+    detail = models.CharField(max_length=500, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['name', 'id']
+        indexes = [models.Index(fields=['status'], name='recording_email_status_idx')]
+        constraints = [
+            models.CheckConstraint(condition=Q(status__in=RecordingEmailStatus.values), name='recording_email_status_valid'),
+            # Each address gets an event's recording once; a failed or record-only copy may be sent again.
+            models.UniqueConstraint(fields=['event', 'address'], condition=Q(status__in=['queued', 'sent']), name='recording_email_once'),
+        ]
 
 
 class ZoomMatch(models.TextChoices):

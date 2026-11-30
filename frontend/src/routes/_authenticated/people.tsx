@@ -236,7 +236,7 @@ function PeoplePage() {
         <p className="people-eyebrow">People</p>
         <PageHeader
           title="People"
-          description="Manage your team, attendees and contacts in one place."
+          description="Manage your team, booked people and contacts in one place."
           actions={
             <div className="people-header-actions">
               <Button

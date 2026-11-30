@@ -130,6 +130,34 @@ export function useSetAttendance() {
   });
 }
 
+/** Director only: queue the recording email; the Communication Centre sends it from its mailbox. */
+export function useSendRecordingEmail() {
+  const queryClient = useQueryClient();
+  const onError = useOnError();
+  return useMutation({
+    mutationFn: ({
+      eventId,
+      ...body
+    }: {
+      eventId: string;
+      subject: string;
+      message: string;
+      recording_url: string;
+      passcode: string;
+      booking_ids: string[];
+    }) => api<{ queued: number }>(`events/${eventId}/recording-email/`, { method: "POST", body }),
+    onSuccess: (result, { eventId }) => {
+      void queryClient.invalidateQueries({ queryKey: ["recording-email", eventId] });
+      void queryClient.invalidateQueries({ queryKey: ["activity"] });
+      toast.success(`${result.queued} recording email${result.queued === 1 ? "" : "s"} queued`, {
+        description:
+          "The Communication Centre sends them from its mailbox within about five minutes.",
+      });
+    },
+    onError,
+  });
+}
+
 /** Director only: link a Zoom joiner to a booking of the same event (or unlink with null); attendance is marked again. */
 export function useLinkZoomParticipant() {
   const invalidate = useInvalidate();
@@ -254,7 +282,7 @@ export function useRescheduleCallback() {
 }
 
 async function inChunks(path: string, refs: BookingRef[], body: Record<string, unknown>) {
-  if (!refs.length) throw new Error("Select at least one attendee.");
+  if (!refs.length) throw new Error("Select at least one person.");
   for (let start = 0; start < refs.length; start += BULK_LIMIT) {
     const booking_ids = refs.slice(start, start + BULK_LIMIT).map((ref) => ref.bookingId);
     await api(path, { method: "POST", body: { ...body, booking_ids } });
@@ -270,7 +298,7 @@ export function useBulkIntent() {
       inChunks("registrations/bulk-intent/", refs, { intent }),
     onSuccess: (count) => {
       invalidate();
-      toast.success(`Updated ${count} attendee${count === 1 ? "" : "s"}`);
+      toast.success(`Updated ${count} ${count === 1 ? "person" : "people"}`);
     },
     onError,
   });
@@ -284,7 +312,7 @@ export function useBulkAttendance() {
       inChunks("registrations/bulk-attendance/", refs, { attendance }),
     onSuccess: (count) => {
       invalidate();
-      toast.success(`Attendance recorded for ${count} attendee${count === 1 ? "" : "s"}`);
+      toast.success(`Attendance recorded for ${count} ${count === 1 ? "person" : "people"}`);
     },
     onError,
   });

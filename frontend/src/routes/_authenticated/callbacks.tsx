@@ -116,7 +116,7 @@ function CallAction({ task, primary = false }: { task: CallbackRecord; primary?:
   return (
     <CallButton
       bookingId={task.booking_id}
-      attendeeName={task.booking?.person?.full_name ?? "attendee"}
+      attendeeName={task.booking?.person?.full_name ?? "this person"}
       hasPhone={hasPhone(task)}
       primary={primary}
       className={primary ? "callback-call-primary" : "callback-call"}
@@ -250,7 +250,7 @@ function CallbacksPage() {
           <Button
             size="icon"
             variant="outline"
-            aria-label={`Actions for ${task.booking?.person?.full_name ?? "attendee"}`}
+            aria-label={`Actions for ${task.booking?.person?.full_name ?? "this person"}`}
           >
             <MoreHorizontal aria-hidden="true" />
           </Button>
@@ -328,7 +328,7 @@ function CallbacksPage() {
         </p>
         <PageHeader
           title="Call backs"
-          description="Track scheduled follow-up calls with attendees, events and owners."
+          description="Track scheduled follow-up calls with booked people, events and owners."
         />
         <div className="callback-summaries" aria-label="Callback statistics">
           {summaries.map(({ key, Icon, detail }) => (
@@ -406,7 +406,7 @@ function CallbacksPage() {
                   <option value="priority">Priority (open first)</option>
                   <option value="due-asc">Soonest first</option>
                   <option value="due-desc">Latest first</option>
-                  <option value="name">Attendee name</option>
+                  <option value="name">Name</option>
                   <option value="owner">Owner name</option>
                 </select>
                 <Label htmlFor="callback-owner">Assigned owner</Label>
@@ -499,7 +499,7 @@ function CallbacksPage() {
                       <div className="callback-priority-content">
                         <div className="callback-priority-title">
                           <h3 title={task.booking?.person?.full_name ?? undefined}>
-                            {task.booking?.person?.full_name ?? "Attendee"}
+                            {task.booking?.person?.full_name ?? "Booked person"}
                           </h3>
                           <CallbackStatus task={task} />
                         </div>
@@ -574,7 +574,7 @@ function CallbacksPage() {
                     description={
                       callbacks.data?.length
                         ? "Try another status, search or owner filter."
-                        : "Schedule a call back from any attendee row to add it here."
+                        : "Schedule a call back from any booked person to add it here."
                     }
                   />
                 </div>
@@ -641,7 +641,7 @@ function CallbacksPage() {
                         <tr key={task.id} data-selected={selected.has(task.id) || undefined}>
                           <td>
                             <Checkbox
-                              aria-label={`Select ${task.booking?.person?.full_name ?? "attendee"}, ${formatShort(task.due_at)}`}
+                              aria-label={`Select ${task.booking?.person?.full_name ?? "this person"}, ${formatShort(task.due_at)}`}
                               checked={selected.has(task.id)}
                               onCheckedChange={(value) => toggleSelection(task.id, Boolean(value))}
                             />
@@ -655,7 +655,7 @@ function CallbacksPage() {
                               </span>
                               <div>
                                 <strong title={task.booking?.person?.full_name ?? undefined}>
-                                  {task.booking?.person?.full_name ?? "Attendee"}
+                                  {task.booking?.person?.full_name ?? "Booked person"}
                                 </strong>
                                 <small title={task.booking?.person?.email ?? undefined}>
                                   {task.booking?.person?.email ?? "No email"}
@@ -755,7 +755,7 @@ function RescheduleDialog({ task, onClose }: { task: CallbackRecord | null; onCl
         <DialogHeader>
           <DialogTitle>Reschedule call back</DialogTitle>
           <DialogDescription>
-            {task?.booking?.person?.full_name ?? "This attendee"} will move to the new slot.
+            {task?.booking?.person?.full_name ?? "This person"} will move to the new slot.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-1.5">

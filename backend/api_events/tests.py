@@ -767,7 +767,7 @@ class IntakeTests(TestCase):
         self.assertEqual(Registration.objects.count(), 1)
         # Without an agent list it only imports; nothing new has arrived since.
         self.assertEqual(self.sync({}, **KEY).data, {'intake': {'events_read': 1, 'attendees_read': 1, 'bookings_upserted': 1, 'skipped_rows': 0},
-                                                     'dials': [], 'meetings': []})
+                                                     'dials': [], 'meetings': [], 'recording_emails': []})
 
     def test_sync_endpoint_needs_the_key_and_a_valid_list(self):
         self.assertEqual(self.sync({}).status_code, 403)
@@ -1102,3 +1102,89 @@ class ReminderEmailTests(TestCase):
         self.assertEqual(by_name['One Person']['two_hours_sent_at'], '2026-11-26T11:00:00+00:00')
         self.assertEqual(by_name['Two Person']['day_before_sent_at'], '2026-11-25T09:00:00+00:00')
         self.assertEqual((by_name['Three Person']['found'], by_name['Three Person']['day_before_sent_at']), (False, None))
+
+
+class RecordingEmailTests(TestCase):
+    """Email the recording to the booked (recording_email.py) and the attendance list export."""
+
+    def setUp(self):
+        self.director = User.objects.create_user('director@example.test', full_name='Director', role='director', cc_user_id=1)
+        self.agent = User.objects.create_user('agent@example.test', full_name='Agent', role='agent', cc_user_id=2)
+        self.event = Event.objects.create(master_event_key='rec', event_name='Project Control', meeting_url=ZOOM_URL,
+                                          start_at=datetime.fromisoformat('2026-11-26T13:00:00+00:00'),
+                                          end_at=datetime.fromisoformat('2026-11-26T15:00:00+00:00'))
+        self.came = self.book('Came Along', 'came@example.test')
+        self.missed = self.book('Missed It', 'MISSED@example.test')
+        self.cancelled = self.book('Cancelled', 'cancelled@example.test', booking_status='Not Attending')
+        self.no_email = self.book('No Email', '')
+        self.client = APIClient()
+        self.client.force_authenticate(self.director)
+        self.url = f'/api/v1/events/{self.event.pk}/recording-email/'
+
+    def book(self, name, email, **fields):
+        person = Person.objects.create(identity_key=f'name:{name}', full_name=name, email=email)
+        return Registration.objects.create(booking_key=name, event=self.event, person=person, **fields)
+
+    def send(self, ids, **extra):
+        return self.client.post(self.url, {'subject': 'Recording: Project Control', 'message': 'Thanks for booking.',
+                                           'recording_url': 'https://us06web.zoom.us/rec/share/abc', 'passcode': 'x1',
+                                           'booking_ids': [str(pk) for pk in ids], **extra}, format='json')
+
+    def test_draft_lists_everyone_booked_and_the_zoom_recording(self):
+        zoom_attendance.apply_reports([{'event_id': str(self.event.pk), 'status': 'fetched', 'participants': [],
+                                        'recording_url': 'https://us06web.zoom.us/rec/share/abc', 'recording_passcode': 'x1'}])
+        data = self.client.get(self.url).data
+        self.assertEqual((data['recording_url'], data['passcode']), ('https://us06web.zoom.us/rec/share/abc', 'x1'))
+        self.assertTrue(data['subject'].startswith('Recording: Project Control'))
+        people = {person['name']: person for person in data['people']}
+        self.assertEqual(len(people), 4)
+        self.assertEqual((people['Missed It']['email'], people['Missed It']['can_send']), ('missed@example.test', True))
+        self.assertTrue(people['Cancelled']['cancelled'])
+        self.assertEqual((people['No Email']['can_send'], people['No Email']['reason']), (False, 'No email address'))
+
+    def test_agents_cannot_send_or_see_it(self):
+        self.client.force_authenticate(self.agent)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.assertEqual(self.send([self.came.pk]).status_code, 403)
+
+    def test_send_queues_one_copy_each_for_the_communication_centre_and_never_twice(self):
+        response = self.send([self.came.pk, self.missed.pk])
+        self.assertEqual((response.status_code, response.data['queued']), (201, 2))
+        sync = APIClient().post('/api/v1/integration/sync/', {}, format='json', **KEY).data['recording_emails']
+        self.assertEqual(sorted(item['address'] for item in sync), ['came@example.test', 'missed@example.test'])
+        self.assertEqual(sync[0]['recording_url'], 'https://us06web.zoom.us/rec/share/abc')
+        # Sending again to the same people is refused while their copy is queued or sent.
+        self.assertEqual(self.send([self.came.pk]).status_code, 400)
+        results = [{'id': sync[0]['id'], 'status': 'sent'}, {'id': sync[1]['id'], 'status': 'failed', 'detail': 'Mailbox full'}]
+        applied = APIClient().post('/api/v1/integration/recording-emails/', {'results': results}, format='json', **KEY)
+        self.assertEqual(applied.data, {'applied': 2})
+        people = {person['email']: person for person in self.client.get(self.url).data['people']}
+        failed, sent = sync[1]['address'], sync[0]['address']
+        self.assertEqual((people[failed]['status'], people[failed]['can_send']), ('failed', True))
+        self.assertEqual((people[sent]['status'], people[sent]['can_send']), ('sent', False))
+        # A failed copy can be sent again; an old copy's result is not applied twice.
+        failed_booking = self.came if failed == 'came@example.test' else self.missed
+        self.assertEqual(self.send([failed_booking.pk]).status_code, 201)
+        again = APIClient().post('/api/v1/integration/recording-emails/', {'results': results}, format='json', **KEY)
+        self.assertEqual(again.data, {'applied': 0})
+        self.assertTrue(ActivityLog.objects.filter(action='recording_email_sent').exists())
+
+    def test_bad_input_is_refused(self):
+        self.assertEqual(self.send([self.came.pk], recording_url='http://insecure.example').status_code, 400)
+        self.assertEqual(self.send([]).status_code, 400)
+        self.assertEqual(self.send([self.no_email.pk]).status_code, 400)
+        other = Event.objects.create(master_event_key='other', event_name='Other')
+        stranger = Registration.objects.create(booking_key='s', event=other, person=self.came.person)
+        self.assertEqual(self.send([stranger.pk]).status_code, 400)
+        self.assertEqual(APIClient().post('/api/v1/integration/recording-emails/', {'results': []}, format='json').status_code, 403)
+
+    def test_attendance_export_has_only_the_attended_and_follows_later_links(self):
+        zoom_attendance.apply_reports([{'event_id': str(self.event.pk), 'status': 'fetched', 'participants': [
+            zoom_row_at('Came Along', 'came@example.test', '13:00:00', '14:00:00'),
+            zoom_row_at('KBC College', 'accountant@ibisconsultancy.com', '12:55:00', '14:50:00'),
+            zoom_row_at('LON-OS-03-17', '', '13:00:00', '14:00:00')]}])
+        export = f'/api/v1/events/{self.event.pk}/attendance-export/'
+        self.assertEqual(self.client.get(export).data['rows'], [{'name': 'Came Along', 'email': 'came@example.test', 'organization': ''}])
+        device = ZoomParticipant.objects.get(name='LON-OS-03-17')
+        zoom_attendance.link(device, self.missed, self.director)
+        self.assertEqual([row['name'] for row in self.client.get(export).data['rows']], ['Came Along', 'Missed It'])

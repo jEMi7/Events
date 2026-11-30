@@ -47,10 +47,17 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { fetchContactAttempts, useBookings, useEvent } from "@/lib/queries";
+import { fetchAttendanceList, fetchContactAttempts, useBookings, useEvent } from "@/lib/queries";
 import type { BookingRecord } from "@/lib/queries";
 import { useBulkAttendance, useBulkIntent } from "@/lib/mutations";
-import { attendeesCsvFilename, buildAttendeesCsv, downloadCsv } from "@/lib/export-attendees";
+import {
+  attendanceCsvFilename,
+  attendeesCsvFilename,
+  buildAttendanceCsv,
+  buildAttendeesCsv,
+  downloadCsv,
+} from "@/lib/export-attendees";
+import { RecordingEmailDialog, RecordingEmailSummary } from "@/components/recording-email";
 import { toast } from "sonner";
 import { statsFor } from "@/lib/analytics";
 import { formatDateTime, formatShort, initials, relativeFromNow } from "@/lib/domain";
@@ -63,12 +70,12 @@ export const Route = createFileRoute("/_authenticated/events/$eventId")({
       {
         name: "description",
         content:
-          "Work the attendee list: confirm, decline, schedule call backs and record attendance.",
+          "Work the booked list: confirm, decline, schedule call backs and record attendance.",
       },
       { property: "og:title", content: "Event detail — Event Attendance Hub" },
       {
         property: "og:description",
-        content: "Attendee-level confirmation and attendance workspace for a single event.",
+        content: "Confirmation and attendance workspace for a single event.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -134,7 +141,7 @@ function EventAttendeeActions({
     <div className="event-attendee-actions">
       <CallButton
         bookingId={booking.id}
-        attendeeName={booking.person.full_name ?? booking.person.email ?? "attendee"}
+        attendeeName={booking.person.full_name ?? booking.person.email ?? "this person"}
         hasPhone={Boolean(booking.person.phone)}
         variant="icon"
       />
@@ -142,13 +149,13 @@ function EventAttendeeActions({
         <a
           className="event-contact-action"
           href={`mailto:${booking.person.email}`}
-          aria-label="Email attendee"
-          title="Email attendee"
+          aria-label="Email this person"
+          title="Email this person"
         >
           <Mail />
         </a>
       ) : (
-        <Button size="icon" variant="outline" disabled aria-label="Email attendee: no email">
+        <Button size="icon" variant="outline" disabled aria-label="No email for this person">
           <Mail />
         </Button>
       )}
@@ -156,27 +163,18 @@ function EventAttendeeActions({
         size="icon"
         variant="outline"
         onClick={onDetails}
-        aria-label="Attendee details"
-        title="Attendee details"
+        aria-label="Details"
+        title="Details"
       >
         <ContactRound />
       </Button>
       <Popover>
         <PopoverTrigger asChild>
-          <Button
-            size="icon"
-            variant="outline"
-            aria-label="More attendee actions"
-            title="More attendee actions"
-          >
+          <Button size="icon" variant="outline" aria-label="More actions" title="More actions">
             <MoreHorizontal />
           </Button>
         </PopoverTrigger>
-        <PopoverContent
-          className="event-details-more"
-          align="end"
-          aria-label="All attendee actions"
-        >
+        <PopoverContent className="event-details-more" align="end" aria-label="All actions">
           <h3>Status and attendance</h3>
           <QuickActions booking={booking} variant="buttons" />
         </PopoverContent>
@@ -199,6 +197,8 @@ function EventDetail() {
   const [active, setActive] = useState<BookingRecord | null>(null);
   const [meetingLinkCopied, setMeetingLinkCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportingAttendance, setExportingAttendance] = useState(false);
+  const [recordingOpen, setRecordingOpen] = useState(false);
   const [tab, setTab] = useState("attendees");
 
   const all = bookings.data ?? [];
@@ -248,6 +248,22 @@ function EventDetail() {
     window.setTimeout(() => setMeetingLinkCopied(false), 1800);
   }
 
+  /** Everyone marked attended, read fresh so joiners linked since the last export are included; unmatched
+   * joiners and hosts are not bookings, so they never appear. */
+  async function exportAttendance() {
+    if (!event.data) return;
+    setExportingAttendance(true);
+    try {
+      const rows = await fetchAttendanceList(eventId);
+      downloadCsv(attendanceCsvFilename(event.data), buildAttendanceCsv(rows));
+      toast.success(`Exported ${rows.length} ${rows.length === 1 ? "attendee" : "attendees"}`);
+    } catch (error) {
+      toast.error((error as Error).message);
+    } finally {
+      setExportingAttendance(false);
+    }
+  }
+
   async function exportAttendees() {
     if (!event.data) return;
     setExporting(true);
@@ -260,7 +276,7 @@ function EventDetail() {
       }
       const csv = buildAttendeesCsv(all, attempts);
       downloadCsv(attendeesCsvFilename(event.data), csv);
-      toast.success(`Exported ${all.length} attendee${all.length === 1 ? "" : "s"}`);
+      toast.success(`Exported ${all.length} booked ${all.length === 1 ? "person" : "people"}`);
     } catch (error) {
       toast.error((error as Error).message);
     } finally {
@@ -469,8 +485,19 @@ function EventDetail() {
                   onSelect={() => void exportAttendees()}
                   disabled={exporting || all.length === 0}
                 >
-                  Export attendees
+                  Export booked
                 </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() => void exportAttendance()}
+                  disabled={exportingAttendance}
+                >
+                  Export attendance list
+                </DropdownMenuItem>
+                {isDirector ? (
+                  <DropdownMenuItem onSelect={() => setRecordingOpen(true)}>
+                    Email the recording
+                  </DropdownMenuItem>
+                ) : null}
                 <DropdownMenuItem
                   onSelect={() => {
                     setTab("attendees");
@@ -510,7 +537,7 @@ function EventDetail() {
       <Tabs value={tab} onValueChange={setTab} className="event-details-tabs">
         <TabsList aria-label="Event sections">
           <TabsTrigger value="attendees">
-            <Users /> Attendees ({all.length})
+            <Users /> Booked ({all.length})
           </TabsTrigger>
           <TabsTrigger value="details">
             <CalendarDays /> Event details
@@ -585,6 +612,11 @@ function EventDetail() {
         </TabsContent>
         <TabsContent value="emails" className="event-details-panel">
           <h2>Emails &amp; Reminders</h2>
+          {isDirector ? (
+            <div className="mb-5">
+              <RecordingEmailSummary eventId={eventId} onOpen={() => setRecordingOpen(true)} />
+            </div>
+          ) : null}
           <EventReminders
             eventId={eventId}
             startAt={record.start_at}
@@ -604,7 +636,7 @@ function EventDetail() {
         </TabsContent>
         <TabsContent value="attendees" className="event-attendees-panel">
           <PageHeader
-            title={`Attendees (${all.length})`}
+            title={`Booked (${all.length})`}
             description="People who registered for this event."
             actions={
               <div className="flex flex-wrap items-center gap-2">
@@ -617,15 +649,37 @@ function EventDetail() {
                   onClick={() => void exportAttendees()}
                 >
                   <Download className="size-4" />
-                  {exporting ? "Exporting…" : "Export attendees"}
+                  {exporting ? "Exporting…" : "Export booked"}
                 </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-9 rounded-lg bg-background px-3 text-foreground"
+                  disabled={exportingAttendance}
+                  title="Name, Email, Organization of everyone marked attended"
+                  onClick={() => void exportAttendance()}
+                >
+                  <Download className="size-4" />
+                  {exportingAttendance ? "Exporting…" : "Export attendance list"}
+                </Button>
+                {isDirector ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-9 rounded-lg px-3"
+                    onClick={() => setRecordingOpen(true)}
+                  >
+                    <Mail className="size-4" /> Email the recording
+                  </Button>
+                ) : null}
                 <div className="relative">
                   <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                   <Input
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     placeholder="Search name, email or phone..."
-                    aria-label="Search attendees"
+                    aria-label="Search booked people"
                     className="w-full pl-9 sm:w-72"
                   />
                 </div>
@@ -638,7 +692,7 @@ function EventDetail() {
               options={FILTERS.map((option) => ({ ...option, count: counts.get(option.key) ?? 0 }))}
               value={filter}
               onChange={setFilter}
-              label="Filter attendees"
+              label="Filter booked people"
             />
           </div>
 
@@ -698,7 +752,7 @@ function EventDetail() {
               title={
                 all.length === 0
                   ? "No registrations imported yet"
-                  : "No attendees match these filters"
+                  : "No booked people match these filters"
               }
               description={
                 all.length === 0
@@ -712,13 +766,13 @@ function EventDetail() {
               <div
                 className="event-attendee-table"
                 role="region"
-                aria-label="Event attendees"
+                aria-label="Booked people"
                 tabIndex={0}
               >
                 <div
                   className="event-attendee-table-inner text-sm"
                   role="table"
-                  aria-label="Attendee records"
+                  aria-label="Booked records"
                 >
                   <div
                     role="row"
@@ -728,14 +782,14 @@ function EventDetail() {
                       <Checkbox
                         checked={allSelected}
                         onCheckedChange={(value) => toggleAll(Boolean(value))}
-                        aria-label="Select all attendees"
+                        aria-label="Select everyone"
                       />
                     </div>
                     <div role="columnheader" className="col-start-2">
                       #
                     </div>
                     {[
-                      { label: "Attendee", colClass: "col-start-3" },
+                      { label: "Name", colClass: "col-start-3" },
                       { label: "Contact", colClass: "col-start-4" },
                       { label: "Source", colClass: "col-start-5" },
                       { label: "Intent", colClass: "col-start-6" },
@@ -766,7 +820,7 @@ function EventDetail() {
                             onCheckedChange={(value) =>
                               setSelected((prev) => ({ ...prev, [booking.id]: Boolean(value) }))
                             }
-                            aria-label={`Select ${booking.person.full_name ?? "attendee"}`}
+                            aria-label={`Select ${booking.person.full_name ?? "this person"}`}
                           />
                         </div>
                         <div role="cell" className="col-start-2 event-row-number">
@@ -783,7 +837,7 @@ function EventDetail() {
                             </span>
                             <span className="min-w-0">
                               <span className="block truncate font-medium text-foreground hover:text-primary">
-                                {booking.person.full_name ?? "Unnamed attendee"}
+                                {booking.person.full_name ?? "Unnamed"}
                               </span>
                               {booking.person.job_title ? (
                                 <span className="block truncate text-xs text-muted-foreground">
@@ -856,6 +910,14 @@ function EventDetail() {
         </TabsContent>
       </Tabs>
 
+      {isDirector ? (
+        <RecordingEmailDialog
+          eventId={eventId}
+          eventName={record.event_name}
+          open={recordingOpen}
+          onOpenChange={setRecordingOpen}
+        />
+      ) : null}
       <AttendeeDrawer
         booking={activeBooking}
         open={Boolean(active)}

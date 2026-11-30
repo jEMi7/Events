@@ -72,7 +72,7 @@ function SignedOut() {
               <UsersRound aria-hidden="true" />
             </span>
             <div>
-              <h2>Every attendee</h2>
+              <h2>Every booking</h2>
               <p>Confirmations, call backs and notes in one place.</p>
             </div>
           </div>

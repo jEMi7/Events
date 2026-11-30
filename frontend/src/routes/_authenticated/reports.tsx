@@ -396,7 +396,7 @@ function ReportsPage() {
                       />
                       <Bar
                         dataKey="value"
-                        name="Attendees"
+                        name="People"
                         radius={[5, 5, 0, 0]}
                         maxBarSize={115}
                         isAnimationActive={false}

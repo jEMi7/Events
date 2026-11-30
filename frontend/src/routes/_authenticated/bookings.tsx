@@ -171,7 +171,7 @@ function BookingsPage() {
           <table className="w-full min-w-[960px] text-left text-sm">
             <thead className="bg-muted/50 text-xs uppercase tracking-[0.08em] text-muted-foreground">
               <tr>
-                {["Attendee", "Event", "Contact", "Intent", "Last contacted", "Attendance"].map(
+                {["Name", "Event", "Contact", "Intent", "Last contacted", "Attendance"].map(
                   (label) => (
                     <th key={label} className="whitespace-nowrap px-4 py-3 font-semibold">
                       {label}
@@ -195,7 +195,7 @@ function BookingsPage() {
                           {initials(booking.person.full_name ?? booking.person.email)}
                         </span>
                         <span className="font-medium text-foreground hover:text-primary">
-                          {booking.person.full_name ?? "Unnamed attendee"}
+                          {booking.person.full_name ?? "Unnamed"}
                         </span>
                       </button>
                     </td>

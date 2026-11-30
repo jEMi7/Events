@@ -39,7 +39,7 @@ export function attendeesCsvFilename(event: Pick<EventRecord, "event_name">) {
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
   const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  return `${sanitiseFilename(event.event_name ?? "event")}-attendees-${stamp}.csv`;
+  return `${sanitiseFilename(event.event_name ?? "event")}-booked-${stamp}.csv`;
 }
 
 export function buildAttendeesCsv(
@@ -67,6 +67,21 @@ export function buildAttendeesCsv(
       .join(","),
   );
   return [HEADERS.join(","), ...rows].join("\r\n");
+}
+
+/** The attendance list in the feedback template's layout: Name, Email, Organization. */
+const ATTENDANCE_HEADERS = ["Name", "Email", "Organization"];
+
+export function attendanceCsvFilename(event: Pick<EventRecord, "event_name">) {
+  return attendeesCsvFilename(event).replace(
+    /-booked-(\d{4}-\d{2}-\d{2})\.csv$/,
+    "-attendance-$1.csv",
+  );
+}
+
+export function buildAttendanceCsv(rows: { name: string; email: string; organization: string }[]) {
+  const lines = rows.map((row) => [row.name, row.email, row.organization].map(cell).join(","));
+  return [ATTENDANCE_HEADERS.join(","), ...lines].join("\r\n");
 }
 
 export type PeopleExportRow = Pick<

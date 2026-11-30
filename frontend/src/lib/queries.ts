@@ -184,6 +184,62 @@ export function useEventZoom(eventId: string) {
   });
 }
 
+export type RecordingEmailStatus = "queued" | "sent" | "dry_run" | "failed";
+
+export type RecordingEmailPerson = {
+  booking_id: string;
+  name: string;
+  email: string;
+  booking_status: string;
+  /** Cancelled in Eventbrite: listed, but not ticked to start with. */
+  cancelled: boolean;
+  attended: boolean;
+  /** This address's latest recording email for the event, if any. */
+  status: RecordingEmailStatus | null;
+  detail: string;
+  sent_at: string | null;
+  /** Has a valid email and has not been sent (or queued) the recording already. */
+  can_send: boolean;
+  reason: string;
+};
+
+export type RecordingEmailDraft = {
+  subject: string;
+  message: string;
+  /** The Zoom cloud recording, when the Communication Centre found one. */
+  recording_url: string;
+  passcode: string;
+  people: RecordingEmailPerson[];
+  batches: {
+    id: string;
+    created_at: string;
+    created_by: string;
+    subject: string;
+    recording_url: string;
+    counts: Record<RecordingEmailStatus, number>;
+  }[];
+};
+
+/** Director only: the booked people and default wording for "Email the recording". */
+export function useRecordingEmail(eventId: string, enabled = true) {
+  return useQuery({
+    queryKey: ["recording-email", eventId],
+    enabled: Boolean(eventId) && enabled,
+    queryFn: () => api<RecordingEmailDraft>(`events/${eventId}/recording-email/`),
+    // Results arrive with the Communication Centre's next cycle (about five minutes).
+    refetchInterval: 60 * 1000,
+  });
+}
+
+/** The attendance list, read fresh on every export so joiners linked since the last export are included. */
+export async function fetchAttendanceList(eventId: string) {
+  return (
+    await api<{ rows: { name: string; email: string; organization: string }[] }>(
+      `events/${eventId}/attendance-export/`,
+    )
+  ).rows;
+}
+
 export type ReminderKind = { key: "day_before" | "two_hours"; label: string; sent: number };
 
 export type BookingReminders = {

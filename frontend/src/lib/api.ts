@@ -36,7 +36,7 @@ async function getCsrfToken(): Promise<string> {
 
 function messageFrom(status: number, data: unknown): string {
   if (status === 409)
-    return "Someone else just updated this attendee. The list has been refreshed — please try again.";
+    return "Someone else just updated this booking. The list has been refreshed — please try again.";
   if (data && typeof data === "object") {
     const record = data as Record<string, unknown>;
     if (typeof record["detail"] === "string") return record["detail"];

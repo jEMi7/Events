@@ -221,9 +221,7 @@ export function CallButton({
   className?: string;
 }) {
   const dial = useDial();
-  const label = hasPhone
-    ? `Call ${attendeeName} in Zoom Phone`
-    : "No phone number on this attendee";
+  const label = hasPhone ? `Call ${attendeeName} in Zoom Phone` : "No phone number on this booking";
   return (
     <Button
       type="button"
@@ -361,7 +359,7 @@ export function QuickActions({
   const undoIntent = useUndoIntent();
   const [callbackOpen, setCallbackOpen] = useState(false);
   const [noteOpen, setNoteOpen] = useState(false);
-  const attendeeName = booking.person.full_name ?? booking.person.email ?? "This attendee";
+  const attendeeName = booking.person.full_name ?? booking.person.email ?? "This person";
   const busy = setIntent.isPending || setAttendance.isPending || undoIntent.isPending;
   const canUndo =
     booking.status.attendance_intent !== "not_contacted" ||
