@@ -192,10 +192,18 @@ class ActualAttendance(models.TextChoices):
     ABSENT = 'absent', 'Absent'
 
 
+class AttendanceSource(models.TextChoices):
+    NONE = '', 'Not set'
+    MANUAL = 'manual', 'Set by a person'
+    ZOOM = 'zoom', 'From the Zoom report'
+
+
 class OperationalStatus(Timestamped):
     booking = models.OneToOneField(Registration, on_delete=models.PROTECT, related_name='status')
     attendance_intent = models.CharField(max_length=20, choices=AttendanceIntent.choices, default=AttendanceIntent.NOT_CONTACTED, db_index=True)
     actual_attendance = models.CharField(max_length=12, choices=ActualAttendance.choices, default=ActualAttendance.UNKNOWN)
+    # Who set actual_attendance last. The Zoom report never overrides a person's mark.
+    attendance_source = models.CharField(max_length=8, choices=AttendanceSource.choices, default=AttendanceSource.NONE, blank=True)
     last_contacted_at = models.DateTimeField(null=True, blank=True)
     last_contacted_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='last_contacts')
     callback_at = models.DateTimeField(null=True, blank=True, db_index=True)
@@ -206,6 +214,7 @@ class OperationalStatus(Timestamped):
         constraints = [
             models.CheckConstraint(condition=Q(attendance_intent__in=AttendanceIntent.values), name='valid_attendance_intent'),
             models.CheckConstraint(condition=Q(actual_attendance__in=ActualAttendance.values), name='valid_actual_attendance'),
+            models.CheckConstraint(condition=Q(attendance_source__in=AttendanceSource.values), name='valid_attendance_source'),
         ]
 
 
@@ -317,6 +326,66 @@ class EventCall(models.Model):
         constraints = [
             models.CheckConstraint(condition=Q(status__in=EventCallStatus.values), name='event_call_status_valid'),
             models.UniqueConstraint(fields=['cc_call_id'], condition=Q(cc_call_id__isnull=False), name='event_call_cc_call_unique'),
+        ]
+
+
+class ZoomCheckStatus(models.TextChoices):
+    FETCHED = 'fetched', 'Participants fetched'
+    NOT_FOUND = 'not_found', 'No Zoom meeting held'
+    FAILED = 'failed', 'Zoom refused'
+
+
+class ZoomAttendanceCheck(models.Model):
+    """The last time the Communication Centre read this event's Zoom participant report (see zoom_attendance.py)."""
+    event = models.OneToOneField(Event, on_delete=models.PROTECT, primary_key=True, related_name='zoom_check')
+    meeting_id = models.CharField(max_length=20)
+    meeting_uuid = models.CharField(max_length=64, blank=True)
+    meeting_started_at = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(max_length=12, choices=ZoomCheckStatus.choices)
+    message = models.CharField(max_length=500, blank=True)
+    participants = models.PositiveIntegerField(default=0)
+    attempts = models.PositiveIntegerField(default=0)
+    checked_at = models.DateTimeField(default=django_timezone.now)
+    fetched_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=Q(status__in=ZoomCheckStatus.values), name='zoom_check_status_valid')]
+
+
+class ZoomMatch(models.TextChoices):
+    NONE = '', 'Not matched'
+    EMAIL = 'email', 'Same email'
+    NAME = 'name', 'Same name'
+    MANUAL = 'manual', 'Linked by a director'
+
+
+class ZoomParticipant(models.Model):
+    """One person in an event's Zoom participant report: every row Zoom gave for them (rejoins are separate rows)
+    joined into one, and the booking they were matched to."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    event = models.ForeignKey(Event, on_delete=models.PROTECT, related_name='zoom_participants')
+    # email:<address> when Zoom had one, else name:<normalised name>.
+    identity_key = models.CharField(max_length=512)
+    name = models.CharField(max_length=255, blank=True)
+    email = models.CharField(max_length=255, blank=True)
+    # False for the host and others in the Zoom account; null when Zoom did not say.
+    guest = models.BooleanField(null=True)
+    first_join_at = models.DateTimeField(null=True, blank=True)
+    last_leave_at = models.DateTimeField(null=True, blank=True)
+    # Time in the meeting (waiting room left out, overlapping devices counted once).
+    seconds = models.PositiveIntegerField(default=0)
+    # [{"join": iso, "leave": iso, "seconds": 120, "waiting_room": false}], as Zoom listed them.
+    sessions = models.JSONField(default=list, blank=True)
+    booking = models.ForeignKey(Registration, on_delete=models.PROTECT, null=True, blank=True, related_name='zoom_participants')
+    match = models.CharField(max_length=8, choices=ZoomMatch.choices, default=ZoomMatch.NONE, blank=True)
+    linked_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['first_join_at', 'name', 'id']
+        constraints = [
+            models.UniqueConstraint(fields=['event', 'identity_key'], name='zoom_participant_identity_unique'),
+            models.CheckConstraint(condition=Q(match__in=ZoomMatch.values), name='zoom_participant_match_valid'),
         ]
 
 

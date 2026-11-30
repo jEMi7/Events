@@ -20,6 +20,7 @@ import {
   UserX,
   Clock3,
   MessagesSquare,
+  Video,
 } from "lucide-react";
 
 import { PageHeader } from "@/components/app-shell";
@@ -38,6 +39,7 @@ import { EmptyState, ErrorState, LoadingCards, LoadingRows } from "@/components/
 import { AttendanceBadge, IntentBadge, OriginBadge, SoftBadge } from "@/components/status-badge";
 import { CallButton, QuickActions, refFor } from "@/components/attendee-actions";
 import { AttendeeDrawer } from "@/components/attendee-drawer";
+import { ZoomAttendancePanel } from "@/components/zoom-attendance";
 import { useMe } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -49,7 +51,7 @@ import { useBulkAttendance, useBulkIntent } from "@/lib/mutations";
 import { attendeesCsvFilename, buildAttendeesCsv, downloadCsv } from "@/lib/export-attendees";
 import { toast } from "sonner";
 import { statsFor } from "@/lib/analytics";
-import { formatDateTime, formatShort, initials, relativeFromNow } from "@/lib/domain";
+import { formatDateTime, formatShort, initials, relativeFromNow, zoomTime } from "@/lib/domain";
 import type { AttendanceIntent } from "@/lib/domain";
 
 export const Route = createFileRoute("/_authenticated/events/$eventId")({
@@ -511,6 +513,9 @@ function EventDetail() {
           <TabsTrigger value="details">
             <CalendarDays /> Event details
           </TabsTrigger>
+          <TabsTrigger value="zoom">
+            <Video /> Zoom attendance
+          </TabsTrigger>
           <span title="Email campaigns and reminders are not implemented in the existing application.">
             <TabsTrigger value="emails" disabled>
               <Mail /> Emails &amp; Reminders
@@ -579,6 +584,10 @@ function EventDetail() {
             Open an attendee to view their saved notes, call backs and activity history. Email
             campaigns and event-wide activity tabs are not available in the current application.
           </p>
+        </TabsContent>
+        <TabsContent value="zoom" className="event-details-panel">
+          <h2>Zoom attendance</h2>
+          <ZoomAttendancePanel eventId={eventId} bookings={all} isDirector={isDirector} />
         </TabsContent>
         <TabsContent value="attendees" className="event-attendees-panel">
           <PageHeader
@@ -817,6 +826,18 @@ function EventDetail() {
                         </div>
                         <div role="cell" className="col-start-9">
                           <AttendanceBadge value={booking.status.actual_attendance} />
+                          {booking.zoom ? (
+                            <span
+                              className="mt-1 block text-xs text-muted-foreground"
+                              title="Time in the Zoom meeting"
+                            >
+                              {zoomTime(
+                                booking.zoom.minutes,
+                                booking.zoom.first_join_at,
+                                booking.zoom.last_leave_at,
+                              )}
+                            </span>
+                          ) : null}
                         </div>
                         <div role="cell" className="col-start-10 flex justify-end">
                           <EventAttendeeActions

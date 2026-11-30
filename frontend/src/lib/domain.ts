@@ -140,3 +140,21 @@ export function talkTime(seconds: number) {
   if (hours) return `${hours}h ${String(minutes).padStart(2, "0")}m`;
   return `${minutes}m ${String(seconds % 60).padStart(2, "0")}s`;
 }
+
+const timeFormat = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "Europe/London",
+});
+
+export function formatTime(value?: string | null) {
+  if (!value) return "—";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "—";
+  return timeFormat.format(d);
+}
+
+/** Time in the Zoom meeting, as "90 min · 12:50–14:40". */
+export function zoomTime(minutes: number, joined?: string | null, left?: string | null) {
+  return `${minutes} min · ${formatTime(joined)}–${formatTime(left)}`;
+}

@@ -1,4 +1,4 @@
-import { ATTENDANCE_LABELS, INTENT_LABELS, formatDateTime } from "./domain";
+import { ATTENDANCE_LABELS, INTENT_LABELS, formatDateTime, formatTime } from "./domain";
 import type { BookingRecord, EventRecord } from "./queries";
 
 const HEADERS = [
@@ -10,6 +10,9 @@ const HEADERS = [
   "Source",
   "Intent",
   "Attendance",
+  "Zoom minutes",
+  "Zoom joined",
+  "Zoom left",
   "Last contacted",
   "Next callback",
   "Contact attempts",
@@ -53,6 +56,9 @@ export function buildAttendeesCsv(
       booking.source_account,
       INTENT_LABELS[booking.status.attendance_intent],
       ATTENDANCE_LABELS[booking.status.actual_attendance],
+      booking.zoom?.minutes ?? "",
+      booking.zoom ? formatTime(booking.zoom.first_join_at) : "",
+      booking.zoom ? formatTime(booking.zoom.last_leave_at) : "",
       formatDateTime(booking.status.last_contacted_at),
       formatDateTime(booking.status.callback_at),
       attempts[booking.id] ?? "",

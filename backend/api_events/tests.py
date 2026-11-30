@@ -11,8 +11,9 @@ from rest_framework.test import APIClient
 from .models import (
     ActivityLog, CallbackTask, ContactNote, Event, EventAllocation, EventbriteAttendee,
     EventbriteEvent, EventCall, FeedbackCall, OperationalStatus, Person, Registration, SyncRun,
+    ZoomAttendanceCheck, ZoomParticipant,
 )
-from . import calls as calls_module, intake, keys, services, stats as stats_module, windows
+from . import calls as calls_module, intake, keys, services, stats as stats_module, windows, zoom_attendance
 
 User = get_user_model()
 LONDON = ZoneInfo('Europe/London')
@@ -766,7 +767,7 @@ class IntakeTests(TestCase):
         self.assertEqual(Registration.objects.count(), 1)
         # Without an agent list it only imports; nothing new has arrived since.
         self.assertEqual(self.sync({}, **KEY).data, {'intake': {'events_read': 1, 'attendees_read': 1, 'bookings_upserted': 1, 'skipped_rows': 0},
-                                                     'dials': []})
+                                                     'dials': [], 'meetings': []})
 
     def test_sync_endpoint_needs_the_key_and_a_valid_list(self):
         self.assertEqual(self.sync({}).status_code, 403)
@@ -792,3 +793,188 @@ class IntakeTests(TestCase):
         self.assertEqual(keys.person_key({'email': ' PERSON@example.test '}), 'email:person@example.test')
         self.assertEqual(keys.person_key({'source_attendee_id': 'abc'}), 'attendee:abc')
         self.assertEqual(keys.person_key({'full_name': ' Person ', 'phone': '+44 123'}), 'composite:person|44123')
+
+
+ZOOM_URL = 'https://us06web.zoom.us/j/82574156051?pwd=secret'
+
+
+def zoom_row(name, email, join, leave, internal=False, status='in_meeting'):
+    """One row of Zoom's participant report, times in UTC on 26 Nov 2026."""
+    join_at, leave_at = f'2026-11-26T{join}:00+00:00', f'2026-11-26T{leave}:00+00:00'
+    seconds = int((datetime.fromisoformat(leave_at) - datetime.fromisoformat(join_at)).total_seconds())
+    return {'name': name, 'user_email': email, 'join_time': join_at.replace('+00:00', 'Z'), 'leave_time': leave_at.replace('+00:00', 'Z'),
+            'duration': seconds, 'status': status, 'internal_user': internal}
+
+
+class ZoomAttendanceTests(TestCase):
+    """Attendance from Zoom's participant report (zoom_attendance.py)."""
+
+    def setUp(self):
+        self.director = User.objects.create_user('director@example.test', full_name='Director', role='director', cc_user_id=1)
+        self.agent = User.objects.create_user('agent@example.test', full_name='Agent', role='agent', cc_user_id=2)
+        self.event = Event.objects.create(master_event_key='zoom', event_name='Project Control', meeting_url=ZOOM_URL,
+                                          start_at=datetime.fromisoformat('2026-11-26T13:00:00+00:00'),
+                                          end_at=datetime.fromisoformat('2026-11-26T15:00:00+00:00'), allocate_all_agents=True)
+        self.christina = self.book('Christina Awokulehin', 'christinaawokulehin@yahoo.co.uk')
+        self.cliff = self.book('Cliff Asamoah', 'cliff.personal@example.test')
+        self.ivan = self.book('Ivan Vitic', 'ivan.vitic@wbd.com')
+        self.nobody = self.book('Never Joined', 'never@example.test')
+        self.cancelled = self.book('Cancelled Booking', 'cancelled@example.test', booking_status='Not Attending')
+        self.after = datetime.fromisoformat('2026-11-26T16:30:00+00:00')
+
+    def book(self, name, email, **fields):
+        person = Person.objects.create(identity_key=f'email:{email}', full_name=name, email=email)
+        return Registration.objects.create(booking_key=email, event=self.event, person=person, **fields)
+
+    def report(self, participants, status='fetched', **extra):
+        return {'event_id': str(self.event.pk), 'status': status, 'meeting_id': '82574156051', 'meeting_uuid': 'abc==',
+                'meeting_started_at': '2026-11-26T12:55:23Z', 'participants': participants, **extra}
+
+    def rows(self):
+        return [
+            zoom_row('KBC College', 'accountant@ibisconsultancy.com', '12:55', '14:43', internal=True),
+            # Two minutes only: absent.
+            zoom_row('Ivan Vitic', 'ivan.vitic@wbd.com', '12:55', '12:57'),
+            # Dropped out and rejoined: 50 + 40 minutes, the waiting room not counted.
+            zoom_row('Christina Awokulehin', 'christinaawokulehin@yahoo.co.uk', '12:50', '12:55', status='in_waiting_room'),
+            zoom_row('Christina Awokulehin', 'christinaawokulehin@yahoo.co.uk', '12:55', '13:45'),
+            zoom_row('Christina Awokulehin', 'christinaawokulehin@yahoo.co.uk', '14:00', '14:40'),
+            # A work email Eventbrite does not know: matched by name.
+            zoom_row('cliff  ASAMOAH', 'cliff.asamoah@newham.gov.uk', '12:56', '14:49'),
+            # A device name: nobody to match.
+            zoom_row('LON-OS-03-17', '', '12:56', '14:07'),
+        ]
+
+    def status(self, booking):
+        return OperationalStatus.objects.get(booking=booking)
+
+    def post(self, reports, key=KEY):
+        return APIClient().post('/api/v1/integration/zoom-attendance/', {'reports': reports}, format='json', **key)
+
+    def test_meeting_ids_come_from_zoom_links_only(self):
+        self.assertEqual(zoom_attendance.meeting_id(ZOOM_URL), '82574156051')
+        self.assertEqual(zoom_attendance.meeting_id('https://zoom.us/w/912345678'), '912345678')
+        self.assertEqual(zoom_attendance.meeting_id('https://kbc.zoom.us/wc/join/82574156051'), '82574156051')
+        for url in ('https://evil.example/zoom.us/j/82574156051', 'http://zoom.us/j/82574156051', 'https://zoom.us/j/123', ''):
+            self.assertEqual(zoom_attendance.meeting_id(url), '')
+
+    def test_reports_are_asked_for_an_hour_after_the_end_then_once_the_next_day(self):
+        self.assertEqual(zoom_attendance.meetings_to_check(datetime.fromisoformat('2026-11-26T15:30:00+00:00')), [])
+        due = zoom_attendance.meetings_to_check(self.after)
+        self.assertEqual(due, [{'event_id': str(self.event.pk), 'meeting_id': '82574156051',
+                                'start_at': '2026-11-26T13:00:00+00:00', 'end_at': '2026-11-26T15:00:00+00:00'}])
+        zoom_attendance.apply_reports([self.report(self.rows())], now=self.after)
+        self.assertEqual(zoom_attendance.meetings_to_check(self.after + timedelta(hours=2)), [])
+        next_day = datetime.fromisoformat('2026-11-27T15:30:00+00:00')
+        self.assertEqual(len(zoom_attendance.meetings_to_check(next_day)), 1)
+        zoom_attendance.apply_reports([self.report(self.rows())], now=next_day)
+        self.assertEqual(zoom_attendance.meetings_to_check(next_day + timedelta(days=1)), [])
+        # Too old: never asked.
+        self.assertEqual(zoom_attendance.meetings_to_check(self.after + timedelta(days=30)), [])
+
+    def test_a_meeting_zoom_cannot_find_is_retried_then_given_up(self):
+        zoom_attendance.apply_reports([self.report([], status='not_found', message='No meeting held')], now=self.after)
+        check = ZoomAttendanceCheck.objects.get(event=self.event)
+        self.assertEqual((check.status, check.attempts), ('not_found', 1))
+        self.assertEqual(zoom_attendance.meetings_to_check(self.after + timedelta(minutes=10)), [])
+        self.assertEqual(len(zoom_attendance.meetings_to_check(self.after + timedelta(minutes=31))), 1)
+        self.assertEqual(zoom_attendance.meetings_to_check(self.after + timedelta(days=3)), [])
+        # Nobody is marked without a report.
+        self.assertEqual(self.status(self.ivan).actual_attendance, 'unknown')
+
+    def test_a_refusal_is_retried_until_the_lookback_so_a_scope_added_later_still_counts(self):
+        zoom_attendance.apply_reports([self.report([], status='failed', message='The Zoom app needs the scope report:read:admin')], now=self.after)
+        self.assertEqual(len(zoom_attendance.meetings_to_check(self.after + timedelta(days=5))), 1)
+        self.assertEqual(zoom_attendance.meetings_to_check(self.after + timedelta(days=14)), [])
+
+    def test_report_marks_attended_and_absent_and_joins_rejoins(self):
+        result = self.post([self.report(self.rows())])
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.data, {'applied': 1, 'marked': 4})
+        self.assertEqual(self.status(self.christina).actual_attendance, 'attended')
+        self.assertEqual(self.status(self.cliff).actual_attendance, 'attended')
+        self.assertEqual(self.status(self.ivan).actual_attendance, 'absent')
+        self.assertEqual(self.status(self.nobody).actual_attendance, 'absent')
+        self.assertEqual(self.status(self.cancelled).actual_attendance, 'unknown')
+        self.assertEqual(self.status(self.christina).attendance_source, 'zoom')
+        christina = ZoomParticipant.objects.get(booking=self.christina)
+        self.assertEqual((christina.seconds, len(christina.sessions), christina.match), (90 * 60, 3, 'email'))
+        self.assertEqual(ZoomParticipant.objects.get(booking=self.cliff).match, 'name')
+        host = ZoomParticipant.objects.get(email='accountant@ibisconsultancy.com')
+        self.assertEqual((host.guest, host.booking_id), (False, None))
+        self.assertTrue(ZoomParticipant.objects.filter(name='LON-OS-03-17', booking__isnull=True).exists())
+        self.assertEqual(ZoomAttendanceCheck.objects.get(event=self.event).participants, 5)
+        self.assertTrue(ActivityLog.objects.filter(booking=self.ivan, action='attendance_from_zoom', actor__isnull=True).exists())
+        # The same report again changes nothing.
+        self.assertEqual(self.post([self.report(self.rows())]).data, {'applied': 1, 'marked': 0})
+
+    def test_a_persons_mark_is_never_overridden(self):
+        services.set_attendance(self.ivan, self.director, 'attended')
+        services.set_attendance(self.nobody, self.director, 'unknown')
+        self.post([self.report(self.rows())])
+        self.assertEqual((self.status(self.ivan).actual_attendance, self.status(self.ivan).attendance_source), ('attended', 'manual'))
+        self.assertEqual(self.status(self.nobody).actual_attendance, 'unknown')
+        # Undo of a person's change after the report gives the report's mark back.
+        services.set_attendance(self.christina, self.agent, 'absent')
+        services.undo(self.christina, self.agent)
+        self.assertEqual((self.status(self.christina).actual_attendance, self.status(self.christina).attendance_source), ('attended', 'zoom'))
+
+    def test_a_director_links_an_unmatched_joiner_and_it_survives_a_refresh(self):
+        self.post([self.report(self.rows())])
+        device = ZoomParticipant.objects.get(name='LON-OS-03-17')
+        client = APIClient()
+        client.force_authenticate(self.agent)
+        url = f'/api/v1/events/{self.event.pk}/zoom-link/'
+        self.assertEqual(client.post(url, {'participant_id': str(device.pk), 'booking_id': str(self.nobody.pk)}, format='json').status_code, 403)
+        client.force_authenticate(self.director)
+        result = client.post(url, {'participant_id': str(device.pk), 'booking_id': str(self.nobody.pk)}, format='json')
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(self.status(self.nobody).actual_attendance, 'attended')
+        self.post([self.report(self.rows())])
+        device.refresh_from_db()
+        self.assertEqual((device.booking_id, device.match), (self.nobody.pk, 'manual'))
+        # Unlinking marks the booking absent again.
+        client.post(url, {'participant_id': str(device.pk), 'booking_id': None}, format='json')
+        self.assertEqual(self.status(self.nobody).actual_attendance, 'absent')
+        other = Event.objects.create(master_event_key='other', event_name='Other')
+        stranger = Registration.objects.create(booking_key='s', event=other, person=self.nobody.person)
+        self.assertEqual(client.post(url, {'participant_id': str(device.pk), 'booking_id': str(stranger.pk)}, format='json').status_code, 400)
+
+    def test_pages_show_time_in_the_meeting(self):
+        self.post([self.report(self.rows())])
+        client = APIClient()
+        client.force_authenticate(self.director)
+        booking = client.get(f'/api/v1/registrations/{self.christina.pk}/').data
+        self.assertEqual(booking['zoom']['minutes'], 90)
+        self.assertEqual(booking['zoom']['first_join_at'], '2026-11-26T12:50:00+00:00')
+        self.assertEqual(booking['status']['attendance_source'], 'zoom')
+        self.assertIsNone(client.get(f'/api/v1/registrations/{self.cancelled.pk}/').data['zoom'])
+        report = client.get(f'/api/v1/events/{self.event.pk}/zoom/').data
+        self.assertEqual((report['check']['status'], report['attended_minutes'], len(report['participants'])), ('fetched', 10, 5))
+
+    def test_integration_needs_the_key_and_skips_bad_entries(self):
+        self.assertEqual(self.post([self.report(self.rows())], key={}).status_code, 403)
+        self.assertEqual(self.post('everything').status_code, 400)
+        bad = [{'event_id': 'nope', 'status': 'fetched'}, {'event_id': str(uuid.uuid4()), 'status': 'fetched'},
+               self.report([], status='made_up'), self.report([{'name': 'No join time'}, 'junk'])]
+        # Only the last is applied: an empty report, so every active booking is absent.
+        self.assertEqual(self.post(bad).data, {'applied': 1, 'marked': 4})
+        self.assertFalse(ZoomParticipant.objects.exists())
+
+    def test_a_failed_reread_keeps_the_participants(self):
+        self.post([self.report(self.rows())])
+        self.post([self.report([], status='failed', message='The Zoom app needs the scope report:read:admin')])
+        self.assertEqual(ZoomAttendanceCheck.objects.get(event=self.event).status, 'fetched')
+        self.assertEqual(ZoomParticipant.objects.filter(event=self.event).count(), 5)
+
+
+class SyncRunListTests(TestCase):
+    """The Admin page's update history (sync-runs/)."""
+
+    def test_directors_see_the_update_history(self):
+        SyncRun.objects.create(source='n8n_postgres', status='success', events_read=5, attendees_read=40)
+        client = APIClient()
+        client.force_authenticate(User.objects.create_user('director@example.test', full_name='Director', role='director', cc_user_id=1))
+        response = client.get('/api/v1/sync-runs/', {'page_size': 20})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([(run['status'], run['events_read']) for run in response.data['results']], [('success', 5)])

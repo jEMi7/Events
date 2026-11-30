@@ -14,7 +14,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts import directory
-from . import allocation, calls, intake, models, scope, services, stats, windows, worklist
+from . import allocation, calls, intake, models, scope, services, stats, windows, worklist, zoom_attendance
 from .permissions import ActiveUser, Director, DirectorWriteUserRead, IntegrationKey
 from .serializers import (
     ActivitySerializer, AttendanceActionSerializer,
@@ -22,7 +22,7 @@ from .serializers import (
     CallbackSerializer, EventCallSerializer, EventSerializer, FeedbackActionSerializer,
     FeedbackSerializer, IntentActionSerializer, NoteSerializer,
     OperationalStatusSerializer, PersonSerializer, RegistrationSerializer,
-    ScheduleCallbackSerializer, SyncRunSerializer, UndoSerializer,
+    ScheduleCallbackSerializer, SyncRunSerializer, UndoSerializer, ZoomLinkSerializer,
 )
 
 logger = logging.getLogger(__name__)
@@ -83,6 +83,27 @@ class EventViewSet(MasterViewSet):
     def get_queryset(self):
         return scope.events(self.request.user, super().get_queryset())
 
+    @action(detail=True, methods=['get'])
+    def zoom(self, request, pk=None):
+        """Who joined the event's Zoom meeting, for how long, and the booking each was matched to."""
+        return Response(zoom_attendance.event_report(self.get_object()))
+
+    @action(detail=True, methods=['post'], url_path='zoom-link')
+    def zoom_link(self, request, pk=None):
+        """Director only (POST on this view set): {"participant_id", "booking_id" or null} links a joiner by hand."""
+        event = self.get_object()
+        data = validated(ZoomLinkSerializer, request)
+        participant = models.ZoomParticipant.objects.filter(pk=data['participant_id'], event=event).first()
+        if participant is None:
+            raise NotFound('This Zoom joiner is not on this event.')
+        booking = None
+        if data.get('booking_id'):
+            booking = event.registrations.filter(pk=data['booking_id']).first()
+            if booking is None:
+                raise serializers.ValidationError({'booking_id': 'This booking is not on this event.'})
+        zoom_attendance.link(participant, booking, request.user)
+        return Response(zoom_attendance.event_report(event))
+
 
 class PersonViewSet(MasterViewSet):
     queryset = models.Person.objects.all()
@@ -95,7 +116,7 @@ class PersonViewSet(MasterViewSet):
 
 
 class RegistrationViewSet(MasterViewSet):
-    queryset = models.Registration.objects.select_related('person', 'event', 'status', 'feedback').all()
+    queryset = models.Registration.objects.select_related('person', 'event', 'status', 'feedback').prefetch_related('zoom_participants').all()
     serializer_class = RegistrationSerializer
     search_fields = ['booking_key', 'person__full_name', 'person__email', 'person__phone']
     ordering_fields = ['created_at', 'booked_at']
@@ -370,7 +391,9 @@ class IntegrationSyncView(IntegrationView):
     Applies its active agents, then copies the rows n8n has written since the
     last sync into events, people and bookings. Events has no worker of its own.
     The response lists the Zoom dials for the Communication Centre to match
-    (``dials``); it posts the matches to integration/calls/.
+    (``dials``); it posts the matches to integration/calls/. ``meetings`` lists
+    the events whose Zoom participant report it should read and post to
+    integration/zoom-attendance/.
     """
 
     def post(self, request):
@@ -391,6 +414,7 @@ class IntegrationSyncView(IntegrationView):
             'bookings_upserted': run.bookings_upserted, 'skipped_rows': run.skipped_rows,
         }
         result['dials'] = calls.dials_to_resolve()
+        result['meetings'] = zoom_attendance.meetings_to_check()
         return Response(result)
 
 
@@ -399,6 +423,14 @@ class IntegrationCallsView(IntegrationView):
 
     def post(self, request):
         return Response({'applied': calls.apply_results(request.data.get('calls'))})
+
+
+class IntegrationZoomAttendanceView(IntegrationView):
+    """POST {"reports": [{"event_id", "status", "meeting_id", "meeting_uuid", "meeting_started_at", "message",
+    "participants": [...]}]}: the Zoom participant reports the Communication Centre read (see zoom_attendance.py)."""
+
+    def post(self, request):
+        return Response(zoom_attendance.apply_reports(request.data.get('reports')))
 
 
 class IntegrationAllocationsView(IntegrationView):

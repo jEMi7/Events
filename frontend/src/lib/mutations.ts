@@ -27,6 +27,7 @@ function useInvalidate() {
       "my-calls",
       "calls",
       "stats",
+      "event-zoom",
     ].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
   };
 }
@@ -124,6 +125,32 @@ export function useSetAttendance() {
     onSuccess: (attendance) => {
       invalidate();
       toast.success(`Marked as ${ATTENDANCE_LABELS[attendance].toLowerCase()}`);
+    },
+    onError,
+  });
+}
+
+/** Director only: link a Zoom joiner to a booking of the same event (or unlink with null); attendance is marked again. */
+export function useLinkZoomParticipant() {
+  const invalidate = useInvalidate();
+  const onError = useOnError();
+  return useMutation({
+    mutationFn: ({
+      eventId,
+      participantId,
+      bookingId,
+    }: {
+      eventId: string;
+      participantId: string;
+      bookingId: string | null;
+    }) =>
+      api(`events/${eventId}/zoom-link/`, {
+        method: "POST",
+        body: { participant_id: participantId, booking_id: bookingId },
+      }),
+    onSuccess: (_, { bookingId }) => {
+      invalidate();
+      toast.success(bookingId ? "Zoom joiner linked" : "Zoom joiner unlinked");
     },
     onError,
   });

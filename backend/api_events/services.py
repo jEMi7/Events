@@ -3,7 +3,7 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import APIException, ValidationError
 
-from .models import ActivityLog, AttendanceIntent, CallbackStatus, CallbackTask, ContactNote, EventAllocation, FeedbackCall, OperationalStatus, Registration
+from .models import ActivityLog, AttendanceIntent, AttendanceSource, CallbackStatus, CallbackTask, ContactNote, EventAllocation, FeedbackCall, OperationalStatus, Registration
 
 
 class Conflict(APIException):
@@ -11,7 +11,7 @@ class Conflict(APIException):
     default_detail = 'This registration changed. Refresh it and try again.'
 
 
-STATUS_FIELDS = ('attendance_intent', 'actual_attendance', 'last_contacted_at', 'last_contacted_by_id', 'callback_at', 'assigned_to_id')
+STATUS_FIELDS = ('attendance_intent', 'actual_attendance', 'attendance_source', 'last_contacted_at', 'last_contacted_by_id', 'callback_at', 'assigned_to_id')
 UNDOABLE = ('intent_updated', 'attendance_updated', 'callback_scheduled', 'callback_rescheduled', 'callback_completed')
 
 
@@ -61,6 +61,8 @@ def set_attendance(booking, actor, attendance, expected_version=None):
     state = locked_status(booking, expected_version)
     before = snapshot(state)
     state.actual_attendance = attendance
+    # A person's mark: the Zoom report leaves it alone from now on.
+    state.attendance_source = AttendanceSource.MANUAL
     return save_state(state, actor, 'attendance_updated', before, {'attendance': attendance, 'previous': before['actual_attendance']})
 
 
@@ -155,6 +157,8 @@ def undo(booking, actor, expected_version=None):
         legacy_intent = 'not_contacted'
     state.attendance_intent = previous.get('attendance_intent', legacy_intent)
     state.actual_attendance = previous.get('actual_attendance', 'unknown')
+    # Entries written before the Zoom report existed have no source: nobody had set it then.
+    state.attendance_source = previous.get('attendance_source', AttendanceSource.NONE)
     # Existing Undo rule deliberately clears contact stamps.
     state.last_contacted_at, state.last_contacted_by = None, None
     state.callback_at = previous.get('callback_at')

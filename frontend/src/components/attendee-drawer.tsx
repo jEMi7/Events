@@ -19,6 +19,7 @@ import {
   Star,
   UserCheck,
   UserX,
+  Video,
 } from "lucide-react";
 import {
   Sheet,
@@ -52,6 +53,7 @@ import {
   initials,
   INTENT_LABELS,
   ATTENDANCE_LABELS,
+  zoomTime,
 } from "@/lib/domain";
 import { useAuthConfig } from "@/hooks/use-auth";
 import { useActivity, useBookingCallbacks, useBookingCalls, useNotes } from "@/lib/queries";
@@ -73,6 +75,9 @@ const ACTION_LABELS: Record<string, string> = {
   feedback_recorded: "Feedback call recorded",
   call_dialled: "Called through Zoom Phone",
   call_matched: "Zoom call recorded",
+  attendance_from_zoom: "Attendance from the Zoom report",
+  zoom_participant_linked: "Zoom joiner linked by a director",
+  zoom_participant_unlinked: "Zoom joiner unlinked by a director",
 };
 
 const CALL_RESULTS: Record<string, string> = {
@@ -203,7 +208,7 @@ function activityPresentation(item: ActivityRecord) {
         ? (INTENT_LABELS[intent as keyof typeof INTENT_LABELS] ?? intent.replace(/_/g, " "))
         : "Recorded",
     } as const;
-  if (item.action === "attendance_updated")
+  if (item.action === "attendance_updated" || item.action === "attendance_from_zoom")
     return {
       icon: <UserCheck />,
       tone: attendance === "absent" ? "danger" : "success",
@@ -222,6 +227,8 @@ function activityPresentation(item: ActivityRecord) {
             ? "Rescheduled"
             : "Scheduled",
     } as const;
+  if (item.action.startsWith("zoom_participant_"))
+    return { icon: <Video />, tone: "neutral", status: "Zoom" } as const;
   if (item.action === "status_reverted")
     return { icon: <RotateCcw />, tone: "neutral", status: "Reverted" } as const;
   if (item.action === "note_added")
@@ -575,6 +582,36 @@ export function AttendeeDrawer({
                 />
                 <Field icon={<Briefcase />} label="Job title" value={booking.person.job_title} />
                 <Field
+                  icon={<Video />}
+                  label="In the Zoom meeting"
+                  value={
+                    booking.zoom
+                      ? zoomTime(
+                          booking.zoom.minutes,
+                          booking.zoom.first_join_at,
+                          booking.zoom.last_leave_at,
+                        ) +
+                        (booking.zoom.sessions.length > 1
+                          ? ` · joined ${booking.zoom.sessions.length} times`
+                          : "")
+                      : booking.status.attendance_source === "zoom"
+                        ? "Did not join"
+                        : "No Zoom report yet"
+                  }
+                />
+                <Field
+                  icon={<UserCheck />}
+                  label="Actual attendance"
+                  value={
+                    ATTENDANCE_LABELS[booking.status.actual_attendance] +
+                    (booking.status.attendance_source === "zoom"
+                      ? " (from Zoom)"
+                      : booking.status.attendance_source === "manual"
+                        ? " (marked by staff)"
+                        : "")
+                  }
+                />
+                <Field
                   icon={<Clock />}
                   label="Last contacted"
                   value={
@@ -631,7 +668,10 @@ export function AttendeeDrawer({
                                 {item.note && <p className="attendee-activity-note">{item.note}</p>}
                                 <small>
                                   {formatDateTime(item.created_at)} ·{" "}
-                                  {item.actor?.full_name ?? "Staff"}
+                                  {item.actor?.full_name ??
+                                    (item.action === "attendance_from_zoom"
+                                      ? "Zoom report"
+                                      : "Staff")}
                                 </small>
                               </div>
                               <SoftBadge tone={presentation.tone}>{presentation.status}</SoftBadge>

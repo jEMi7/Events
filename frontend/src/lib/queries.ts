@@ -27,6 +27,8 @@ export type EventRecord = {
 export type OperationalStatus = {
   attendance_intent: AttendanceIntent;
   actual_attendance: ActualAttendance;
+  /** Who set actual_attendance last: "" nobody, "manual" a person, "zoom" the Zoom report (never over a person's mark). */
+  attendance_source: "" | "manual" | "zoom";
   last_contacted_at: string | null;
   last_contacted_by: string | null;
   callback_at: string | null;
@@ -52,6 +54,25 @@ export type EventSummary = {
   status: string | null;
 };
 
+export type ZoomSession = {
+  join: string;
+  leave: string | null;
+  seconds: number | null;
+  waiting_room: boolean;
+};
+
+/** Time in the event's Zoom meeting, across every joiner matched to the booking. */
+export type BookingZoom = {
+  minutes: number;
+  seconds: number;
+  first_join_at: string | null;
+  last_leave_at: string | null;
+  joined_as: { name: string; email: string; match: ZoomMatch }[];
+  sessions: ZoomSession[];
+};
+
+export type ZoomMatch = "" | "email" | "name" | "manual";
+
 export type BookingRecord = {
   id: string;
   booking_key: string;
@@ -72,11 +93,13 @@ export type BookingRecord = {
   };
   status: OperationalStatus;
   feedback: FeedbackRecord | null;
+  zoom: BookingZoom | null;
 };
 
 const DEFAULT_STATUS: OperationalStatus = {
   attendance_intent: "not_contacted",
   actual_attendance: "unknown",
+  attendance_source: "",
   last_contacted_at: null,
   last_contacted_by: null,
   callback_at: null,
@@ -114,7 +137,46 @@ function shapeBooking(row: ApiBooking): BookingRecord {
     },
     status: { ...DEFAULT_STATUS, ...(row.status ?? {}) },
     feedback: row.feedback,
+    zoom: row.zoom ?? null,
   };
+}
+
+export type ZoomParticipantRecord = {
+  id: string;
+  name: string;
+  email: string;
+  /** False for the host and others in the Zoom account. */
+  guest: boolean | null;
+  first_join_at: string | null;
+  last_leave_at: string | null;
+  minutes: number;
+  sessions: ZoomSession[];
+  booking_id: string | null;
+  booking_name: string | null;
+  match: ZoomMatch;
+};
+
+export type ZoomReport = {
+  meeting_id: string;
+  attended_minutes: number;
+  check: {
+    status: "fetched" | "not_found" | "failed";
+    message: string;
+    participants: number;
+    checked_at: string;
+    fetched_at: string | null;
+    meeting_started_at: string | null;
+  } | null;
+  participants: ZoomParticipantRecord[];
+};
+
+/** Who joined the event's Zoom meeting (read by the Communication Centre an hour after the event ends). */
+export function useEventZoom(eventId: string) {
+  return useQuery({
+    queryKey: ["event-zoom", eventId],
+    enabled: Boolean(eventId),
+    queryFn: () => api<ZoomReport>(`events/${eventId}/zoom/`),
+  });
 }
 
 export function useEvents() {

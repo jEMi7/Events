@@ -3,6 +3,7 @@ from rest_framework import serializers
 
 from . import models
 from .keys import person_key
+from .zoom_attendance import booking_summary
 
 
 class EventSerializer(serializers.ModelSerializer):
@@ -48,7 +49,7 @@ class PersonSerializer(serializers.ModelSerializer):
 class OperationalStatusSerializer(serializers.ModelSerializer):
     class Meta:
         model = models.OperationalStatus
-        fields = ['booking', 'attendance_intent', 'actual_attendance', 'last_contacted_at', 'last_contacted_by', 'callback_at', 'assigned_to', 'version', 'updated_at']
+        fields = ['booking', 'attendance_intent', 'actual_attendance', 'attendance_source', 'last_contacted_at', 'last_contacted_by', 'callback_at', 'assigned_to', 'version', 'updated_at']
         read_only_fields = fields
 
 
@@ -65,11 +66,16 @@ class RegistrationSerializer(serializers.ModelSerializer):
     status = OperationalStatusSerializer(read_only=True)
     event_summary = EventSummarySerializer(source='event', read_only=True)
     feedback = serializers.SerializerMethodField()
+    zoom = serializers.SerializerMethodField()
 
     class Meta:
         model = models.Registration
-        fields = ['id', 'booking_key', 'event', 'event_id', 'event_summary', 'person', 'person_id', 'status', 'feedback', 'booking_status', 'booked_at', 'source_event_id', 'source_attendee_id', 'source_account', 'source_sheet', 'meeting_url', 'raw_payload', 'data_origin', 'first_seen_at', 'last_synced_at', 'created_at', 'updated_at']
+        fields = ['id', 'booking_key', 'event', 'event_id', 'event_summary', 'person', 'person_id', 'status', 'feedback', 'zoom', 'booking_status', 'booked_at', 'source_event_id', 'source_attendee_id', 'source_account', 'source_sheet', 'meeting_url', 'raw_payload', 'data_origin', 'first_seen_at', 'last_synced_at', 'created_at', 'updated_at']
         read_only_fields = ['id', 'event_id', 'first_seen_at', 'last_synced_at', 'created_at', 'updated_at']
+
+    def get_zoom(self, booking):
+        """Time in the Zoom meeting (zoom_attendance.py); None until a joiner is matched to this booking."""
+        return booking_summary(booking.zoom_participants.all())
 
     def get_feedback(self, booking):
         feedback = getattr(booking, 'feedback', None)
@@ -94,6 +100,11 @@ class IntentActionSerializer(serializers.Serializer):
 class AttendanceActionSerializer(serializers.Serializer):
     attendance = serializers.ChoiceField(choices=models.ActualAttendance.choices)
     expected_version = serializers.IntegerField(required=False, min_value=0)
+
+
+class ZoomLinkSerializer(serializers.Serializer):
+    participant_id = serializers.UUIDField()
+    booking_id = serializers.UUIDField(required=False, allow_null=True, default=None)
 
 
 class UndoSerializer(serializers.Serializer):
@@ -242,7 +253,9 @@ class ActivitySerializer(serializers.ModelSerializer):
 class SyncRunSerializer(serializers.ModelSerializer):
     class Meta:
         model = models.SyncRun
-        fields = '__all__'
+        # A list, not '__all__': DRF refuses a string for read_only_fields (every sync-runs/ request was a 500).
+        fields = ['id', 'source', 'status', 'events_read', 'attendees_read', 'events_upserted', 'bookings_upserted',
+                  'people_upserted', 'skipped_rows', 'error_message', 'detail', 'triggered_by', 'started_at', 'finished_at']
         read_only_fields = fields
 
 
