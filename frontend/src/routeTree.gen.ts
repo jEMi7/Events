@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
 import { Route as SignedOutRouteImport } from './routes/signed-out'
 import { Route as AuthenticatedAdminRouteImport } from './routes/_authenticated/admin'
+import { Route as AuthenticatedBookingsRouteImport } from './routes/_authenticated/bookings'
 import { Route as AuthenticatedCallbacksRouteImport } from './routes/_authenticated/callbacks'
 import { Route as AuthenticatedDashboardRouteImport } from './routes/_authenticated/dashboard'
 import { Route as AuthenticatedMyCallsRouteImport } from './routes/_authenticated/my-calls'
@@ -38,6 +39,11 @@ const SignedOutRoute = SignedOutRouteImport.update({
 const AuthenticatedAdminRoute = AuthenticatedAdminRouteImport.update({
   id: '/admin',
   path: '/admin',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedBookingsRoute = AuthenticatedBookingsRouteImport.update({
+  id: '/bookings',
+  path: '/bookings',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedCallbacksRoute = AuthenticatedCallbacksRouteImport.update({
@@ -82,6 +88,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/signed-out': typeof SignedOutRoute
   '/admin': typeof AuthenticatedAdminRoute
+  '/bookings': typeof AuthenticatedBookingsRoute
   '/callbacks': typeof AuthenticatedCallbacksRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
   '/my-calls': typeof AuthenticatedMyCallsRoute
@@ -94,6 +101,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/signed-out': typeof SignedOutRoute
   '/admin': typeof AuthenticatedAdminRoute
+  '/bookings': typeof AuthenticatedBookingsRoute
   '/callbacks': typeof AuthenticatedCallbacksRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
   '/my-calls': typeof AuthenticatedMyCallsRoute
@@ -108,6 +116,7 @@ export interface FileRoutesById {
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
   '/signed-out': typeof SignedOutRoute
   '/_authenticated/admin': typeof AuthenticatedAdminRoute
+  '/_authenticated/bookings': typeof AuthenticatedBookingsRoute
   '/_authenticated/callbacks': typeof AuthenticatedCallbacksRoute
   '/_authenticated/dashboard': typeof AuthenticatedDashboardRoute
   '/_authenticated/my-calls': typeof AuthenticatedMyCallsRoute
@@ -122,6 +131,7 @@ export interface FileRouteTypes {
     | '/'
     | '/signed-out'
     | '/admin'
+    | '/bookings'
     | '/callbacks'
     | '/dashboard'
     | '/my-calls'
@@ -134,6 +144,7 @@ export interface FileRouteTypes {
     | '/'
     | '/signed-out'
     | '/admin'
+    | '/bookings'
     | '/callbacks'
     | '/dashboard'
     | '/my-calls'
@@ -147,6 +158,7 @@ export interface FileRouteTypes {
     | '/_authenticated'
     | '/signed-out'
     | '/_authenticated/admin'
+    | '/_authenticated/bookings'
     | '/_authenticated/callbacks'
     | '/_authenticated/dashboard'
     | '/_authenticated/my-calls'
@@ -190,6 +202,13 @@ declare module '@tanstack/react-router' {
       path: '/admin'
       fullPath: '/admin'
       preLoaderRoute: typeof AuthenticatedAdminRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/bookings': {
+      id: '/_authenticated/bookings'
+      path: '/bookings'
+      fullPath: '/bookings'
+      preLoaderRoute: typeof AuthenticatedBookingsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/callbacks': {
@@ -246,6 +265,7 @@ declare module '@tanstack/react-router' {
 
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedAdminRoute: typeof AuthenticatedAdminRoute
+  AuthenticatedBookingsRoute: typeof AuthenticatedBookingsRoute
   AuthenticatedCallbacksRoute: typeof AuthenticatedCallbacksRoute
   AuthenticatedDashboardRoute: typeof AuthenticatedDashboardRoute
   AuthenticatedMyCallsRoute: typeof AuthenticatedMyCallsRoute
@@ -257,6 +277,7 @@ interface AuthenticatedRouteRouteChildren {
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAdminRoute: AuthenticatedAdminRoute,
+  AuthenticatedBookingsRoute: AuthenticatedBookingsRoute,
   AuthenticatedCallbacksRoute: AuthenticatedCallbacksRoute,
   AuthenticatedDashboardRoute: AuthenticatedDashboardRoute,
   AuthenticatedMyCallsRoute: AuthenticatedMyCallsRoute,

@@ -10,8 +10,14 @@ The Communication Centre holds the Zoom credentials, as it does for calls:
    and posts it to ``integration/zoom-attendance/`` (``apply_reports``).
 3. Here the rows are joined per person (rejoins and second devices are one
    person, waiting-room time is left out), matched to a booking by email, then
-   by name, and each booking is marked attended (at least ATTENDED_MINUTES in
-   the meeting) or absent. A mark a person set by hand is never changed.
+   by name, and each booking is marked attended (in the meeting at all) or
+   absent. Under SHORT_STAY_MINUTES (minutes rounded up as Zoom's own report
+   shows them) is still attended, flagged ``short`` for the pages to warn about.
+   A mark a person set by hand is never changed. Joiners with a staff email
+   (EVENTS_STAFF_EMAIL_DOMAINS) are the host or colleagues, never attendees.
+
+``rematch`` runs step 3 again on the joiners already stored (management command
+rematch_zoom_attendance), so a matching change reaches events read before it.
 
 Rows that match no booking stay listed on the event for a director to link.
 """
@@ -20,6 +26,7 @@ import unicodedata
 import uuid
 from datetime import timedelta
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -31,7 +38,8 @@ from .models import (
 )
 from .worklist import INACTIVE_BOOKING_STATUSES
 
-ATTENDED_MINUTES = 10
+# Anyone who joined attended; a stay shorter than this is shown with a warning.
+SHORT_STAY_MINUTES = 10
 # Zoom's report is ready shortly after a meeting ends; read it an hour after, and once more the next day.
 FIRST_CHECK_AFTER = timedelta(hours=1)
 REFRESH_AFTER = timedelta(hours=24)
@@ -123,6 +131,16 @@ def _rows(value):
     return rows
 
 
+def minutes(seconds):
+    """Whole minutes, rounded up as Zoom's participant report shows them (9 min 52 s is 10)."""
+    return -(-seconds // 60)
+
+
+def staff_email(email):
+    domain = email.rsplit('@', 1)[1].lower() if '@' in (email or '') else ''
+    return bool(domain) and domain in settings.EVENTS_STAFF_EMAIL_DOMAINS
+
+
 def identity(row):
     return f"email:{row['email']}" if row['email'] else f"name:{normalise_name(row['name'])}"
 
@@ -161,6 +179,8 @@ def people(rows):
         person['sessions'].append({'join': row['join'].isoformat(), 'leave': row['leave'].isoformat() if row['leave'] else None,
                                    'seconds': row['seconds'], 'waiting_room': row['waiting_room']})
     for person in grouped.values():
+        if staff_email(person['email']):
+            person['guest'] = False
         person['sessions'].sort(key=lambda item: item['join'])
         joins = [parse_instant(item['join']) for item in person['sessions']]
         leaves = [parse_instant(item['leave']) for item in person['sessions'] if item['leave']]
@@ -177,24 +197,63 @@ def _unique(index, key, booking):
         index.setdefault(key, set()).add(booking.pk)
 
 
+def email_local(email):
+    """The part before @, when long enough to name one person (not info@, hr@)."""
+    local = email.split('@', 1)[0] if '@' in (email or '') else ''
+    return local if len(local) >= 5 else ''
+
+
+def shortened(zoom_tokens, booking_tokens):
+    """A Zoom name that shortens the booked one: "Feyi A" for "Feyisetan Asedeko", "Antje" for "Antje Heldt".
+    The first word must start the booked first name (3+ letters, or 4+ alone); a last word must start the booked
+    last name."""
+    if not zoom_tokens or not booking_tokens or len(zoom_tokens) > len(booking_tokens):
+        return False
+    first = zoom_tokens[0]
+    if len(first) < (4 if len(zoom_tokens) == 1 else 3) or not booking_tokens[0].startswith(first):
+        return False
+    return len(zoom_tokens) == 1 or (len(booking_tokens) > 1 and booking_tokens[-1].startswith(zoom_tokens[-1]))
+
+
 def matcher(bookings):
-    """A function from a person (email, name) to (booking id, how), unique matches only."""
-    by_email, by_name, by_tokens = {}, {}, {}
+    """A function from a joiner (email, name) to (booking id, how). Only a match to exactly one booking counts, in
+    this order: the same email; the same email before the @ (another provider); the same name, in any order; a
+    shortened name."""
+    by_email, by_local, by_name, by_tokens, names = {}, {}, {}, {}, []
     for booking in bookings:
         _unique(by_email, booking.person.email_normalised, booking)
+        _unique(by_local, email_local(booking.person.email_normalised), booking)
         name = normalise_name(booking.person.full_name)
         _unique(by_name, name, booking)
         _unique(by_tokens, ' '.join(sorted(name.split())), booking)
+        names.append((booking.pk, name.split()))
 
     def match(email, name):
+        email = (email or '').lower()
         if email and len(by_email.get(email, ())) == 1:
             return next(iter(by_email[email])), ZoomMatch.EMAIL
+        local = email_local(email)
+        if local and len(by_local.get(local, ())) == 1:
+            return next(iter(by_local[local])), ZoomMatch.EMAIL
         name = normalise_name(name)
         for index, key in ((by_name, name), (by_tokens, ' '.join(sorted(name.split())))):
             if key and len(index.get(key, ())) == 1:
                 return next(iter(index[key])), ZoomMatch.NAME
+        candidates = {pk for pk, tokens in names if shortened(name.split(), tokens)}
+        if len(candidates) == 1:
+            return next(iter(candidates)), ZoomMatch.NAME
         return None, ZoomMatch.NONE
     return match
+
+
+def assign(participant, match):
+    """Match a joiner to a booking, unless a director linked it; the host and staff are never matched."""
+    if participant.match == ZoomMatch.MANUAL:
+        return
+    if participant.guest is False:
+        participant.booking_id, participant.match = None, ZoomMatch.NONE
+    else:
+        participant.booking_id, participant.match = match(participant.email, participant.name)
 
 
 def inactive(booking):
@@ -206,7 +265,7 @@ def booking_seconds(participants):
 
 
 def mark(booking_ids, event):
-    """Attended (ATTENDED_MINUTES or more in the meeting) or absent, for each booking whose mark is not a person's.
+    """Attended (in the meeting at all) or absent, for each booking whose mark is not a person's.
     Only once the event's report was fetched. Returns how many marks changed."""
     check = ZoomAttendanceCheck.objects.filter(event=event).first()
     if not check or check.status != ZoomCheckStatus.FETCHED:
@@ -219,7 +278,7 @@ def mark(booking_ids, event):
         seconds = booking_seconds(linked.get(booking.pk, []))
         if not seconds and inactive(booking):
             continue
-        attendance = ActualAttendance.ATTENDED if seconds >= ATTENDED_MINUTES * 60 else ActualAttendance.ABSENT
+        attendance = ActualAttendance.ATTENDED if seconds > 0 else ActualAttendance.ABSENT
         with transaction.atomic():
             state = services.locked_status(booking)
             if state.attendance_source == AttendanceSource.MANUAL:
@@ -229,7 +288,7 @@ def mark(booking_ids, event):
             before = services.snapshot(state)
             state.actual_attendance, state.attendance_source = attendance, AttendanceSource.ZOOM
             services.save_state(state, None, 'attendance_from_zoom', before,
-                                {'attendance': attendance, 'previous': before['actual_attendance'], 'minutes': seconds // 60})
+                                {'attendance': attendance, 'previous': before['actual_attendance'], 'minutes': minutes(seconds)})
         changed += 1
     return changed
 
@@ -289,15 +348,28 @@ def _store(event, found):
         participant = existing.pop(key, None) or ZoomParticipant(event=event, identity_key=key)
         for field in ('name', 'email', 'guest', 'first_join_at', 'last_leave_at', 'seconds', 'sessions'):
             setattr(participant, field, person[field])
-        if participant.match != ZoomMatch.MANUAL:
-            # The host and colleagues are never an attendee.
-            participant.booking_id, participant.match = match(person['email'], person['name']) if person['guest'] is not False else (None, ZoomMatch.NONE)
+        assign(participant, match)
         participant.save()
         if participant.booking_id:
             touched.add(participant.booking_id)
     # People no longer in the report are dropped, unless a director linked them.
     ZoomParticipant.objects.filter(pk__in=[participant.pk for participant in existing.values() if participant.match != ZoomMatch.MANUAL]).delete()
     return mark(touched | {booking.pk for booking in bookings}, event)
+
+
+@transaction.atomic
+def rematch(event):
+    """Match the event's stored joiners again with the current rules (links a director made stay) and mark the
+    bookings again. Returns how many marks changed; 0 when the event's report was never fetched."""
+    event = Event.objects.select_for_update().get(pk=event.pk)
+    bookings = list(event.registrations.select_related('person'))
+    match = matcher(bookings)
+    for participant in ZoomParticipant.objects.filter(event=event):
+        if staff_email(participant.email):
+            participant.guest = False
+        assign(participant, match)
+        participant.save()
+    return mark({booking.pk for booking in bookings}, event)
 
 
 # --- Directors linking a joiner by hand --------------------------------------------------------------------------
@@ -333,7 +405,7 @@ def booking_summary(participants):
     joins = [participant.first_join_at for participant in participants if participant.first_join_at]
     leaves = [participant.last_leave_at for participant in participants if participant.last_leave_at]
     return {
-        'minutes': seconds // 60, 'seconds': seconds,
+        'minutes': minutes(seconds), 'seconds': seconds, 'short': minutes(seconds) < SHORT_STAY_MINUTES,
         'first_join_at': min(joins).isoformat() if joins else None,
         'last_leave_at': max(leaves).isoformat() if leaves else None,
         'joined_as': [{'name': participant.name, 'email': participant.email, 'match': participant.match} for participant in participants],
@@ -346,7 +418,8 @@ def participant_row(participant):
         'id': str(participant.pk), 'name': participant.name, 'email': participant.email, 'guest': participant.guest,
         'first_join_at': participant.first_join_at.isoformat() if participant.first_join_at else None,
         'last_leave_at': participant.last_leave_at.isoformat() if participant.last_leave_at else None,
-        'minutes': participant.seconds // 60, 'sessions': participant.sessions,
+        'minutes': minutes(participant.seconds), 'short': minutes(participant.seconds) < SHORT_STAY_MINUTES,
+        'sessions': participant.sessions,
         'booking_id': str(participant.booking_id) if participant.booking_id else None,
         'booking_name': participant.booking.person.full_name if participant.booking_id else None,
         'match': participant.match,
@@ -359,7 +432,7 @@ def event_report(event):
     participants = ZoomParticipant.objects.filter(event=event).select_related('booking__person')
     return {
         'meeting_id': meeting_id(event.meeting_url),
-        'attended_minutes': ATTENDED_MINUTES,
+        'short_minutes': SHORT_STAY_MINUTES,
         'check': None if check is None else {
             'status': check.status, 'message': check.message, 'participants': check.participants,
             'checked_at': check.checked_at.isoformat(), 'fetched_at': check.fetched_at.isoformat() if check.fetched_at else None,

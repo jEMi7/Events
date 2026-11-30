@@ -14,7 +14,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts import directory
-from . import allocation, calls, intake, models, scope, services, stats, windows, worklist, zoom_attendance
+from . import allocation, calls, intake, models, reminders, scope, services, stats, windows, worklist, zoom_attendance
 from .permissions import ActiveUser, Director, DirectorWriteUserRead, IntegrationKey
 from .serializers import (
     ActivitySerializer, AttendanceActionSerializer,
@@ -82,6 +82,11 @@ class EventViewSet(MasterViewSet):
 
     def get_queryset(self):
         return scope.events(self.request.user, super().get_queryset())
+
+    @action(detail=True, methods=['get'])
+    def reminders(self, request, pk=None):
+        """When n8n sent each booking's day-before and 2-hour reminder emails (reminders.py)."""
+        return Response(reminders.event_reminders(self.get_object()))
 
     @action(detail=True, methods=['get'])
     def zoom(self, request, pk=None):

@@ -36,6 +36,11 @@ import "@/styles/events.css";
 import { formatDateTime, relativeFromNow } from "@/lib/domain";
 
 export const Route = createFileRoute("/_authenticated/events/")({
+  // ?range= opens the list on a date range (the dashboard's Upcoming events card).
+  validateSearch: (search: Record<string, unknown>): { range?: RangeKey } =>
+    RANGE_OPTIONS.some((option) => option.key === search["range"])
+      ? { range: search["range"] as RangeKey }
+      : {},
   head: () => ({
     meta: [
       { title: "Events — Event Attendance Hub" },
@@ -80,7 +85,8 @@ function EventStart({ start, end }: { start: string | null; end: string | null }
 }
 
 function EventsPage() {
-  const [range, setRange] = useState<RangeKey>("upcoming");
+  const initial = Route.useSearch();
+  const [range, setRange] = useState<RangeKey>(initial.range ?? "upcoming");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<SortKey>("start-asc");
   const events = useEvents();
@@ -200,7 +206,9 @@ function EventsPage() {
           <ChevronRight aria-hidden="true" />
           <span aria-current="page">Events</span>
         </nav>
-        <p className="events-eyebrow">Event Registrations Hub <span /></p>
+        <p className="events-eyebrow">
+          Event Registrations Hub <span />
+        </p>
         <h1>Events</h1>
         <p className="events-hero-intro">Manage and track all event registrations in one place.</p>
         <div className="events-summaries" aria-label="Event statistics for current filters">
@@ -230,7 +238,12 @@ function EventsPage() {
           fill="currentColor"
           aria-hidden="true"
         >
-          <path d="M18 290C85 235 68 153 139 15" fill="none" stroke="currentColor" strokeWidth="2" />
+          <path
+            d="M18 290C85 235 68 153 139 15"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+          />
           {[0, 1, 2, 3, 4, 5, 6].map((leaf) => (
             <g key={leaf} transform={`translate(${42 + leaf * 12}, ${252 - leaf * 34})`}>
               <path d="M0 0C-34-6-38-26-35-37C-13-33-3-17 0 0Z" />

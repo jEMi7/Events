@@ -63,8 +63,11 @@ export type ZoomSession = {
 
 /** Time in the event's Zoom meeting, across every joiner matched to the booking. */
 export type BookingZoom = {
+  /** Rounded up, as Zoom's own participant report shows them. */
   minutes: number;
   seconds: number;
+  /** In the meeting for less than the report's short_minutes: still attended, shown with a warning. */
+  short: boolean;
   first_join_at: string | null;
   last_leave_at: string | null;
   joined_as: { name: string; email: string; match: ZoomMatch }[];
@@ -150,6 +153,7 @@ export type ZoomParticipantRecord = {
   first_join_at: string | null;
   last_leave_at: string | null;
   minutes: number;
+  short: boolean;
   sessions: ZoomSession[];
   booking_id: string | null;
   booking_name: string | null;
@@ -158,7 +162,8 @@ export type ZoomParticipantRecord = {
 
 export type ZoomReport = {
   meeting_id: string;
-  attended_minutes: number;
+  /** Anyone who joined attended; a stay shorter than this many minutes is flagged. */
+  short_minutes: number;
   check: {
     status: "fetched" | "not_found" | "failed";
     message: string;
@@ -176,6 +181,29 @@ export function useEventZoom(eventId: string) {
     queryKey: ["event-zoom", eventId],
     enabled: Boolean(eventId),
     queryFn: () => api<ZoomReport>(`events/${eventId}/zoom/`),
+  });
+}
+
+export type ReminderKind = { key: "day_before" | "two_hours"; label: string; sent: number };
+
+export type BookingReminders = {
+  booking_id: string;
+  name: string;
+  email: string;
+  booking_status: string;
+  /** False when n8n has no row for this booking. */
+  found: boolean;
+  day_before_sent_at: string | null;
+  two_hours_sent_at: string | null;
+};
+
+/** When n8n sent each booking's day-before and 2-hour reminder emails. */
+export function useEventReminders(eventId: string) {
+  return useQuery({
+    queryKey: ["event-reminders", eventId],
+    enabled: Boolean(eventId),
+    queryFn: () =>
+      api<{ kinds: ReminderKind[]; bookings: BookingReminders[] }>(`events/${eventId}/reminders/`),
   });
 }
 
@@ -296,14 +324,19 @@ type ApiActivity = {
 };
 
 export function useActivity(
-  options: { bookingId?: string | undefined; personId?: string | undefined; limit?: number } = {},
+  options: {
+    bookingId?: string | undefined;
+    personId?: string | undefined;
+    eventId?: string | undefined;
+    limit?: number;
+  } = {},
 ) {
-  const { bookingId, personId, limit = 25 } = options;
+  const { bookingId, personId, eventId, limit = 25 } = options;
   return useQuery({
-    queryKey: ["activity", bookingId ?? null, personId ?? null, limit],
+    queryKey: ["activity", bookingId ?? null, personId ?? null, eventId ?? null, limit],
     queryFn: async (): Promise<ActivityRecord[]> => {
       const page = await api<Page<ApiActivity>>("activities/", {
-        query: { booking_id: bookingId, person_id: personId, page_size: limit },
+        query: { booking_id: bookingId, person_id: personId, event_id: eventId, page_size: limit },
       });
       return page.results.map((row) => ({
         id: row.id,

@@ -40,6 +40,8 @@ import { AttendanceBadge, IntentBadge, OriginBadge, SoftBadge } from "@/componen
 import { CallButton, QuickActions, refFor } from "@/components/attendee-actions";
 import { AttendeeDrawer } from "@/components/attendee-drawer";
 import { ZoomAttendancePanel } from "@/components/zoom-attendance";
+import { AttendanceCell } from "@/components/attendance-cell";
+import { EventActivity, EventReminders } from "@/components/event-log";
 import { useMe } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -51,7 +53,7 @@ import { useBulkAttendance, useBulkIntent } from "@/lib/mutations";
 import { attendeesCsvFilename, buildAttendeesCsv, downloadCsv } from "@/lib/export-attendees";
 import { toast } from "sonner";
 import { statsFor } from "@/lib/analytics";
-import { formatDateTime, formatShort, initials, relativeFromNow, zoomTime } from "@/lib/domain";
+import { formatDateTime, formatShort, initials, relativeFromNow } from "@/lib/domain";
 import type { AttendanceIntent } from "@/lib/domain";
 
 export const Route = createFileRoute("/_authenticated/events/$eventId")({
@@ -516,16 +518,12 @@ function EventDetail() {
           <TabsTrigger value="zoom">
             <Video /> Zoom attendance
           </TabsTrigger>
-          <span title="Email campaigns and reminders are not implemented in the existing application.">
-            <TabsTrigger value="emails" disabled>
-              <Mail /> Emails &amp; Reminders
-            </TabsTrigger>
-          </span>
-          <span title="Event-wide activity is not available. Open an attendee to view their saved history.">
-            <TabsTrigger value="activity" disabled>
-              <MessagesSquare /> Activity log
-            </TabsTrigger>
-          </span>
+          <TabsTrigger value="emails">
+            <Mail /> Emails &amp; Reminders
+          </TabsTrigger>
+          <TabsTrigger value="activity">
+            <MessagesSquare /> Activity log
+          </TabsTrigger>
         </TabsList>
         <TabsContent value="details" className="event-details-panel">
           <h2>Event details</h2>
@@ -584,6 +582,21 @@ function EventDetail() {
             Open an attendee to view their saved notes, call backs and activity history. Email
             campaigns and event-wide activity tabs are not available in the current application.
           </p>
+        </TabsContent>
+        <TabsContent value="emails" className="event-details-panel">
+          <h2>Emails &amp; Reminders</h2>
+          <EventReminders
+            eventId={eventId}
+            startAt={record.start_at}
+            onOpen={(bookingId) => {
+              const booking = all.find((item) => item.id === bookingId);
+              if (booking) setActive(booking);
+            }}
+          />
+        </TabsContent>
+        <TabsContent value="activity" className="event-details-panel">
+          <h2>Activity log</h2>
+          <EventActivity eventId={eventId} />
         </TabsContent>
         <TabsContent value="zoom" className="event-details-panel">
           <h2>Zoom attendance</h2>
@@ -825,19 +838,7 @@ function EventDetail() {
                           </span>
                         </div>
                         <div role="cell" className="col-start-9">
-                          <AttendanceBadge value={booking.status.actual_attendance} />
-                          {booking.zoom ? (
-                            <span
-                              className="mt-1 block text-xs text-muted-foreground"
-                              title="Time in the Zoom meeting"
-                            >
-                              {zoomTime(
-                                booking.zoom.minutes,
-                                booking.zoom.first_join_at,
-                                booking.zoom.last_leave_at,
-                              )}
-                            </span>
-                          ) : null}
+                          <AttendanceCell booking={booking} />
                         </div>
                         <div role="cell" className="col-start-10 flex justify-end">
                           <EventAttendeeActions

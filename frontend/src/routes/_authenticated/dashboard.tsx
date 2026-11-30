@@ -238,77 +238,93 @@ function Dashboard() {
       ) : (
         <div className="dashboard-content">
           <div className="dashboard-kpis grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            <KpiCard
-              label="Upcoming events"
-              value={model.inRange.length}
-              hint={RANGE_OPTIONS.find((option) => option.key === range)?.label}
-              icon={<CalendarDays className="size-4" />}
-              tone="wash"
-              accent="purple"
-              decoration={<StatDecoration kind="calendar" />}
-            />
-            <KpiCard
-              label="Registrations"
-              value={model.stats.booked}
-              hint={`${model.stats.notContacted} not contacted yet`}
-              icon={<Users className="size-4" />}
-              accent="purple"
-              decoration={<StatDecoration kind="bars" />}
-            />
-            <KpiCard
-              label="Confirmed"
-              value={model.stats.confirmed}
-              hint={`${model.stats.confirmationRate}% of registrations`}
-              icon={<CheckCircle2 className="size-4" />}
-              accent="green"
-              decoration={<StatDecoration kind="wave" />}
-            />
-            <KpiCard
-              label="Declined"
-              value={model.stats.declined}
-              hint={`${model.stats.cancelled} cancelled`}
-              icon={<CircleX className="size-4" />}
-              accent="rose"
-              decoration={<StatDecoration kind="wave" />}
-            />
-            <KpiCard
-              label="Pending contact"
-              value={model.stats.pending}
-              hint="Not contacted, maybe, no answer or call back"
-              icon={<PhoneCall className="size-4" />}
-              accent="orange"
-              decoration={<StatDecoration kind="people" />}
-            />
-            <KpiCard
-              label="Call backs due"
-              value={model.dueToday.length}
-              hint={`${model.openCallbacks.length} open in total`}
-              icon={<PhoneCall className="size-4" />}
-              accent="purple"
-              decoration={<StatDecoration kind="bars" />}
-            />
-            <KpiCard
-              label="Confirmation rate"
-              value={`${model.stats.confirmationRate}%`}
-              hint={`${model.stats.noAnswerRate}% no answer`}
-              icon={<ChartNoAxesColumnIncreasing className="size-4" />}
-              accent="purple"
-              decoration={<StatDecoration kind="wave" />}
-            />
-            <KpiCard
-              label="Show-up rate"
-              value={
-                model.stats.attended + model.stats.absent > 0 ? `${model.stats.showUpRate}%` : "—"
-              }
-              hint={
-                model.stats.attended + model.stats.absent > 0
-                  ? `${model.stats.attended} attended · ${model.stats.absent} absent`
-                  : "Recorded after events run"
-              }
-              icon={<Users className="size-4" />}
-              accent="blue"
-              decoration={<StatDecoration kind="bars" />}
-            />
+            <Link to="/events" search={{ range }} className="kpi-link">
+              <KpiCard
+                label="Upcoming events"
+                value={model.inRange.length}
+                hint={RANGE_OPTIONS.find((option) => option.key === range)?.label}
+                icon={<CalendarDays className="size-4" />}
+                tone="wash"
+                accent="purple"
+                decoration={<StatDecoration kind="calendar" />}
+              />
+            </Link>
+            <Link to="/bookings" search={{ range, status: "all" }} className="kpi-link">
+              <KpiCard
+                label="Registrations"
+                value={model.stats.booked}
+                hint={`${model.stats.notContacted} not contacted yet`}
+                icon={<Users className="size-4" />}
+                accent="purple"
+                decoration={<StatDecoration kind="bars" />}
+              />
+            </Link>
+            <Link to="/bookings" search={{ range, status: "confirmed" }} className="kpi-link">
+              <KpiCard
+                label="Confirmed"
+                value={model.stats.confirmed}
+                hint={`${model.stats.confirmationRate}% of registrations`}
+                icon={<CheckCircle2 className="size-4" />}
+                accent="green"
+                decoration={<StatDecoration kind="wave" />}
+              />
+            </Link>
+            <Link to="/bookings" search={{ range, status: "declined" }} className="kpi-link">
+              <KpiCard
+                label="Declined"
+                value={model.stats.declined}
+                hint={`${model.stats.cancelled} cancelled`}
+                icon={<CircleX className="size-4" />}
+                accent="rose"
+                decoration={<StatDecoration kind="wave" />}
+              />
+            </Link>
+            <Link to="/bookings" search={{ range, status: "pending" }} className="kpi-link">
+              <KpiCard
+                label="Pending contact"
+                value={model.stats.pending}
+                hint="Not contacted, maybe, no answer or call back"
+                icon={<PhoneCall className="size-4" />}
+                accent="orange"
+                decoration={<StatDecoration kind="people" />}
+              />
+            </Link>
+            <Link to="/callbacks" className="kpi-link">
+              <KpiCard
+                label="Call backs due"
+                value={model.dueToday.length}
+                hint={`${model.openCallbacks.length} open in total`}
+                icon={<PhoneCall className="size-4" />}
+                accent="purple"
+                decoration={<StatDecoration kind="bars" />}
+              />
+            </Link>
+            <Link to="/bookings" search={{ range, status: "confirmed" }} className="kpi-link">
+              <KpiCard
+                label="Confirmation rate"
+                value={`${model.stats.confirmationRate}%`}
+                hint={`${model.stats.noAnswerRate}% no answer`}
+                icon={<ChartNoAxesColumnIncreasing className="size-4" />}
+                accent="purple"
+                decoration={<StatDecoration kind="wave" />}
+              />
+            </Link>
+            <Link to="/bookings" search={{ range, status: "attended" }} className="kpi-link">
+              <KpiCard
+                label="Show-up rate"
+                value={
+                  model.stats.attended + model.stats.absent > 0 ? `${model.stats.showUpRate}%` : "—"
+                }
+                hint={
+                  model.stats.attended + model.stats.absent > 0
+                    ? `${model.stats.attended} attended · ${model.stats.absent} absent`
+                    : "Recorded after events run"
+                }
+                icon={<Users className="size-4" />}
+                accent="blue"
+                decoration={<StatDecoration kind="bars" />}
+              />
+            </Link>
           </div>
 
           <div className="dashboard-overview">

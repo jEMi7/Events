@@ -833,7 +833,7 @@ class ZoomAttendanceTests(TestCase):
     def rows(self):
         return [
             zoom_row('KBC College', 'accountant@ibisconsultancy.com', '12:55', '14:43', internal=True),
-            # Two minutes only: absent.
+            # Two minutes only: attended, flagged as a short stay.
             zoom_row('Ivan Vitic', 'ivan.vitic@wbd.com', '12:55', '12:57'),
             # Dropped out and rejoined: 50 + 40 minutes, the waiting room not counted.
             zoom_row('Christina Awokulehin', 'christinaawokulehin@yahoo.co.uk', '12:50', '12:55', status='in_waiting_room'),
@@ -893,7 +893,7 @@ class ZoomAttendanceTests(TestCase):
         self.assertEqual(result.data, {'applied': 1, 'marked': 4})
         self.assertEqual(self.status(self.christina).actual_attendance, 'attended')
         self.assertEqual(self.status(self.cliff).actual_attendance, 'attended')
-        self.assertEqual(self.status(self.ivan).actual_attendance, 'absent')
+        self.assertEqual(self.status(self.ivan).actual_attendance, 'attended')
         self.assertEqual(self.status(self.nobody).actual_attendance, 'absent')
         self.assertEqual(self.status(self.cancelled).actual_attendance, 'unknown')
         self.assertEqual(self.status(self.christina).attendance_source, 'zoom')
@@ -904,7 +904,7 @@ class ZoomAttendanceTests(TestCase):
         self.assertEqual((host.guest, host.booking_id), (False, None))
         self.assertTrue(ZoomParticipant.objects.filter(name='LON-OS-03-17', booking__isnull=True).exists())
         self.assertEqual(ZoomAttendanceCheck.objects.get(event=self.event).participants, 5)
-        self.assertTrue(ActivityLog.objects.filter(booking=self.ivan, action='attendance_from_zoom', actor__isnull=True).exists())
+        self.assertTrue(ActivityLog.objects.filter(booking=self.nobody, action='attendance_from_zoom', actor__isnull=True).exists())
         # The same report again changes nothing.
         self.assertEqual(self.post([self.report(self.rows())]).data, {'applied': 1, 'marked': 0})
 
@@ -945,12 +945,13 @@ class ZoomAttendanceTests(TestCase):
         client = APIClient()
         client.force_authenticate(self.director)
         booking = client.get(f'/api/v1/registrations/{self.christina.pk}/').data
-        self.assertEqual(booking['zoom']['minutes'], 90)
+        self.assertEqual((booking['zoom']['minutes'], booking['zoom']['short']), (90, False))
+        self.assertTrue(client.get(f'/api/v1/registrations/{self.ivan.pk}/').data['zoom']['short'])
         self.assertEqual(booking['zoom']['first_join_at'], '2026-11-26T12:50:00+00:00')
         self.assertEqual(booking['status']['attendance_source'], 'zoom')
         self.assertIsNone(client.get(f'/api/v1/registrations/{self.cancelled.pk}/').data['zoom'])
         report = client.get(f'/api/v1/events/{self.event.pk}/zoom/').data
-        self.assertEqual((report['check']['status'], report['attended_minutes'], len(report['participants'])), ('fetched', 10, 5))
+        self.assertEqual((report['check']['status'], report['short_minutes'], len(report['participants'])), ('fetched', 10, 5))
 
     def test_integration_needs_the_key_and_skips_bad_entries(self):
         self.assertEqual(self.post([self.report(self.rows())], key={}).status_code, 403)
@@ -978,3 +979,126 @@ class SyncRunListTests(TestCase):
         response = client.get('/api/v1/sync-runs/', {'page_size': 20})
         self.assertEqual(response.status_code, 200)
         self.assertEqual([(run['status'], run['events_read']) for run in response.data['results']], [('success', 5)])
+
+
+def zoom_row_at(name, email, join, leave):
+    """A report row with second-precise times (HH:MM:SS, UTC, 26 Nov 2026)."""
+    join_at, leave_at = f'2026-11-26T{join}Z', f'2026-11-26T{leave}Z'
+    seconds = int((datetime.fromisoformat(leave_at.replace('Z', '+00:00')) - datetime.fromisoformat(join_at.replace('Z', '+00:00'))).total_seconds())
+    return {'name': name, 'user_email': email, 'join_time': join_at, 'leave_time': leave_at, 'duration': seconds, 'status': 'in_meeting'}
+
+
+class ZoomMatchingRulesTests(TestCase):
+    """The cases found in the 26 Nov 2026 report: Zoom's rounding, another email provider, shortened names, staff."""
+
+    def setUp(self):
+        self.director = User.objects.create_user('director@example.test', full_name='Director', role='director', cc_user_id=1)
+        self.event = Event.objects.create(master_event_key='rules', event_name='Project Control', meeting_url=ZOOM_URL,
+                                          start_at=datetime.fromisoformat('2026-11-26T13:00:00+00:00'),
+                                          end_at=datetime.fromisoformat('2026-11-26T15:00:00+00:00'))
+
+    def book(self, name, email):
+        person = Person.objects.create(identity_key=f'email:{email}', full_name=name, email=email)
+        return Registration.objects.create(booking_key=email, event=self.event, person=person)
+
+    def apply(self, rows):
+        zoom_attendance.apply_reports([{'event_id': str(self.event.pk), 'status': 'fetched', 'participants': rows}])
+
+    def attendance(self, booking):
+        return OperationalStatus.objects.get(booking=booking).actual_attendance
+
+    def test_anyone_who_joined_attended_and_minutes_round_up_like_zooms_report(self):
+        jon, amy, kevin = self.book('Jon Lee', 'jon@example.test'), self.book('amy Thompson', 'amy@example.test'), self.book('Kevin K', 'kevin@example.test')
+        nobody = self.book('Never Joined', 'never@example.test')
+        self.apply([zoom_row_at('Jon Lee', 'jon@example.test', '13:06:37', '13:16:29'),        # 9 min 52 s: Zoom shows 10
+                    zoom_row_at('Amy Thompson', 'amy@example.test', '13:29:24', '13:38:39'),   # 9 min 15 s: Zoom shows 10
+                    zoom_row_at('Kevin K', 'kevin@example.test', '13:28:14', '13:35:53')])     # 7 min 39 s: Zoom shows 8
+        self.assertEqual([self.attendance(booking) for booking in (jon, amy, kevin, nobody)], ['attended', 'attended', 'attended', 'absent'])
+        client = APIClient()
+        client.force_authenticate(self.director)
+        # 10 minutes as Zoom shows it is not a short stay; 8 is.
+        self.assertEqual(client.get(f'/api/v1/registrations/{jon.pk}/').data['zoom'], {**client.get(f'/api/v1/registrations/{jon.pk}/').data['zoom'], 'minutes': 10, 'short': False})
+        self.assertEqual((client.get(f'/api/v1/registrations/{kevin.pk}/').data['zoom']['minutes'],
+                          client.get(f'/api/v1/registrations/{kevin.pk}/').data['zoom']['short']), (8, True))
+
+    def test_same_email_name_at_another_provider_and_shortened_names_match(self):
+        feyi, antje = self.book('Feyisetan Asedeko', 'fasedeko@gmail.com'), self.book('Antje Heldt', 'Antje.Heldt@stellantis-finance.com')
+        self.apply([zoom_row_at('Feyi A', 'fasedeko@yahoo.com', '13:04:57', '14:49:16'),
+                    zoom_row_at('Antje', 'antje.nheldt@gmail.com', '13:00:15', '13:01:16'),
+                    zoom_row_at('Antje', 'antje.nheldt@gmail.com', '13:01:41', '13:06:40')])
+        self.assertEqual(ZoomParticipant.objects.get(booking=feyi).match, 'email')
+        self.assertEqual(ZoomParticipant.objects.get(booking=antje).match, 'name')
+        self.assertEqual((self.attendance(feyi), self.attendance(antje)), ('attended', 'attended'))
+
+    def test_a_name_that_fits_two_bookings_is_left_for_a_director(self):
+        self.book('Sam Smith', 'sam.smith@example.test')
+        self.book('Sam Stone', 'sam.stone@example.test')
+        self.book('Al Jones', 'al@example.test')
+        self.apply([zoom_row_at('Sam', '', '13:00:00', '14:00:00'), zoom_row_at('Sam S', '', '13:00:00', '14:00:00'),
+                    # Too short to be sure on its own.
+                    zoom_row_at('Al', '', '13:00:00', '14:00:00'),
+                    # A generic mailbox name is not a person.
+                    zoom_row_at('Reception', 'info@other.example', '13:00:00', '14:00:00')])
+        self.assertFalse(ZoomParticipant.objects.filter(booking__isnull=False).exists())
+
+    def test_staff_are_never_guests_or_matched(self):
+        mary = self.book('mary mousa', 'mary@other.example')
+        self.apply([zoom_row_at('mary mousa', 'maryam.mousa@kentbusinesscollege.com', '12:57:06', '14:45:27'),
+                    zoom_row_at('KBC College', 'accountant@ibisconsultancy.com', '12:55:23', '14:43:12')])
+        self.assertEqual(list(ZoomParticipant.objects.values_list('guest', 'booking_id')), [(False, None), (False, None)])
+        self.assertEqual(self.attendance(mary), 'absent')
+
+    def test_rematch_applies_the_rules_to_joiners_already_stored(self):
+        self.apply([zoom_row_at('Feyi A', 'fasedeko@yahoo.com', '13:04:57', '14:49:16')])
+        # Booked after the report was read (or read under older rules): matched by rematch, nothing asked of Zoom.
+        feyi = self.book('Feyisetan Asedeko', 'fasedeko@gmail.com')
+        linked = self.book('Linked By Hand', 'linked@example.test')
+        device = ZoomParticipant.objects.create(event=self.event, identity_key='name:lon os 03 17', name='LON-OS-03-17',
+                                                seconds=4200, sessions=[{'join': '2026-11-26T12:56:42+00:00', 'leave': '2026-11-26T14:07:15+00:00', 'seconds': 4233, 'waiting_room': False}])
+        zoom_attendance.link(device, linked, self.director)
+        self.assertEqual(self.attendance(feyi), 'unknown')
+        from django.core.management import call_command
+        from io import StringIO
+        out = StringIO()
+        call_command('rematch_zoom_attendance', stdout=out)
+        self.assertEqual((self.attendance(feyi), self.attendance(linked)), ('attended', 'attended'))
+        device.refresh_from_db()
+        self.assertEqual((device.booking_id, device.match), (linked.pk, 'manual'))
+        self.assertIn('2 of 2 guests matched', out.getvalue())
+
+
+class ReminderEmailTests(TestCase):
+    """The Emails & Reminders tab: when n8n sent each booking's reminders (reminders.py)."""
+
+    def setUp(self):
+        self.director = User.objects.create_user('director@example.test', full_name='Director', role='director', cc_user_id=1)
+        self.event = Event.objects.create(master_event_key='mail', event_name='Mail Day', allocate_all_agents=True,
+                                          start_at=datetime.fromisoformat('2026-11-26T13:00:00+00:00'))
+        self.one = self.book('One Person', 'one@example.test', 'A1')
+        self.two = self.book('Two Person', 'two@example.test', 'A2')
+        self.three = self.book('Three Person', 'three@example.test', 'A3')
+        sent = datetime.fromisoformat('2026-11-25T09:00:00+00:00')
+        self.row('A1', 'one@example.test', day_before=sent, two_hours=sent.replace(day=26, hour=11))
+        # The same person's second Eventbrite account: found by email on the event's date.
+        self.row('B9', 'TWO@example.test', day_before=sent)
+        # Another event's row for the same email is not this event's.
+        self.row('C1', 'three@example.test', day_before=sent, date='2026-12-03')
+
+    def book(self, name, email, attendee_id):
+        person = Person.objects.create(identity_key=f'email:{email}', full_name=name, email=email)
+        return Registration.objects.create(booking_key=email, event=self.event, person=person, source_attendee_id=attendee_id)
+
+    def row(self, attendee_id, email, day_before=None, two_hours=None, date='2026-11-26'):
+        EventbriteAttendee.objects.create(attendee_dedupe_key=attendee_id, master_event_key='mail', eventbrite_attendee_id=attendee_id,
+                                          attendee_email=email, event_date=date, reminder_day_before_sent_at=day_before,
+                                          reminder_two_hours_sent_at=two_hours)
+
+    def test_each_booking_shows_when_its_reminders_were_sent(self):
+        client = APIClient()
+        client.force_authenticate(self.director)
+        data = client.get(f'/api/v1/events/{self.event.pk}/reminders/').data
+        self.assertEqual([(kind['key'], kind['sent']) for kind in data['kinds']], [('day_before', 2), ('two_hours', 1)])
+        by_name = {entry['name']: entry for entry in data['bookings']}
+        self.assertEqual(by_name['One Person']['two_hours_sent_at'], '2026-11-26T11:00:00+00:00')
+        self.assertEqual(by_name['Two Person']['day_before_sent_at'], '2026-11-25T09:00:00+00:00')
+        self.assertEqual((by_name['Three Person']['found'], by_name['Three Person']['day_before_sent_at']), (False, None))

@@ -10,8 +10,8 @@ import { useEventZoom } from "@/lib/queries";
 import type { BookingRecord, ZoomMatch, ZoomParticipantRecord, ZoomReport } from "@/lib/queries";
 
 const MATCH_LABELS: Record<ZoomMatch, string> = {
-  email: "Same email",
-  name: "Same name",
+  email: "Matched by email",
+  name: "Matched by name",
   manual: "Linked by a director",
   "": "Not matched",
 };
@@ -22,7 +22,7 @@ function checkLine(report: ZoomReport) {
   if (!check)
     return "The Zoom report is read an hour after the event ends, then once more the next day.";
   if (check.status === "fetched")
-    return `Read from Zoom ${formatDateTime(check.fetched_at)}: ${check.participants} people joined. A booking with ${report.attended_minutes} minutes or more in the meeting is marked attended, otherwise absent; a mark set by staff is never changed.`;
+    return `Read from Zoom ${formatDateTime(check.fetched_at)}: ${check.participants} people joined. Anyone matched to a booking is marked attended, even briefly; under ${report.short_minutes} minutes is shown with a warning. Bookings nobody joined for are marked absent. A mark set by staff is never changed.`;
   if (check.status === "not_found")
     return `${check.message || "Zoom has no report for this meeting yet."} Asked again every 30 minutes for three days.`;
   return `${check.message || "Zoom refused to give the report."} Asked again every 30 minutes for two weeks after the event.`;
@@ -128,7 +128,7 @@ export function ZoomAttendancePanel({
                   <td className="px-3 py-2.5">{formatTime(row.first_join_at)}</td>
                   <td className="px-3 py-2.5">{formatTime(row.last_leave_at)}</td>
                   <td className="px-3 py-2.5">
-                    <SoftBadge tone={row.minutes >= data.attended_minutes ? "success" : "warning"}>
+                    <SoftBadge tone={row.short ? "warning" : "success"}>
                       {row.minutes} min
                     </SoftBadge>
                   </td>

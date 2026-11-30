@@ -354,8 +354,8 @@ class ZoomAttendanceCheck(models.Model):
 
 class ZoomMatch(models.TextChoices):
     NONE = '', 'Not matched'
-    EMAIL = 'email', 'Same email'
-    NAME = 'name', 'Same name'
+    EMAIL = 'email', 'Matched by email (same address, or same before the @)'
+    NAME = 'name', 'Matched by name (same, reordered or shortened)'
     MANUAL = 'manual', 'Linked by a director'
 
 

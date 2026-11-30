@@ -7,7 +7,7 @@ import { ApiError } from "@/lib/api";
 
 /** Pages that only directors use; agents are sent to their call list. The API
  * enforces the same rule, so this only saves an agent a page of errors. */
-const DIRECTOR_PATHS = ["/dashboard", "/people", "/reports", "/admin"];
+const DIRECTOR_PATHS = ["/dashboard", "/bookings", "/people", "/reports", "/admin"];
 
 export const Route = createFileRoute("/_authenticated")({
   beforeLoad: async ({ context, location }) => {

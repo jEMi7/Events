@@ -203,3 +203,10 @@ EVENTS_CALL_DAYS_BEFORE = int(os.environ.get('EVENTS_CALL_DAYS_BEFORE', '2'))
 EVENTS_FEEDBACK_DAYS = int(os.environ.get('EVENTS_FEEDBACK_DAYS', '7'))
 # Bank holidays as comma-separated ISO dates, e.g. 2026-12-25,2026-12-28.
 EVENTS_HOLIDAYS = [value.strip() for value in os.environ.get('EVENTS_HOLIDAYS', '').split(',') if value.strip()]
+# Zoom joiners with an email at these domains are the host or staff, never attendees
+# (Zoom's own "guest" flag is not reliable for them).
+EVENTS_STAFF_EMAIL_DOMAINS = [
+    value.strip().lower().lstrip('@')
+    for value in os.environ.get('EVENTS_STAFF_EMAIL_DOMAINS', 'kentbusinesscollege.com,ibisconsultancy.com').split(',')
+    if value.strip()
+]

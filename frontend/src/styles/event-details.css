@@ -386,13 +386,13 @@
   border-radius: 15px;
 }
 .event-attendee-table-inner {
-  min-width: 1660px;
+  min-width: 1685px;
 }
 .event-details-view .table-grid {
   display: grid;
   grid-template-columns:
     28px 35px minmax(225px, 1.2fr) minmax(270px, 1.35fr)
-    140px 190px 170px 145px 155px 230px;
+    140px 190px 170px 145px 180px 230px;
   align-items: center;
   column-gap: 14px;
   padding-inline: 22px;
