@@ -175,7 +175,7 @@ export type ZoomReport = {
   participants: ZoomParticipantRecord[];
 };
 
-/** Who joined the event's Zoom meeting (read by the Communication Centre an hour after the event ends). */
+/** Who joined the event's Zoom meeting (read by the Communication Centre 10 minutes after the event ends). */
 export function useEventZoom(eventId: string) {
   return useQuery({
     queryKey: ["event-zoom", eventId],

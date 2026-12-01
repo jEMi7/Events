@@ -858,8 +858,9 @@ class ZoomAttendanceTests(TestCase):
         for url in ('https://evil.example/zoom.us/j/82574156051', 'http://zoom.us/j/82574156051', 'https://zoom.us/j/123', ''):
             self.assertEqual(zoom_attendance.meeting_id(url), '')
 
-    def test_reports_are_asked_for_an_hour_after_the_end_then_once_the_next_day(self):
-        self.assertEqual(zoom_attendance.meetings_to_check(datetime.fromisoformat('2026-11-26T15:30:00+00:00')), [])
+    def test_reports_are_asked_for_10_minutes_after_the_end_then_once_the_next_day(self):
+        self.assertEqual(zoom_attendance.meetings_to_check(datetime.fromisoformat('2026-11-26T15:09:00+00:00')), [])
+        self.assertEqual(len(zoom_attendance.meetings_to_check(datetime.fromisoformat('2026-11-26T15:10:00+00:00'))), 1)
         due = zoom_attendance.meetings_to_check(self.after)
         self.assertEqual(due, [{'event_id': str(self.event.pk), 'meeting_id': '82574156051',
                                 'start_at': '2026-11-26T13:00:00+00:00', 'end_at': '2026-11-26T15:00:00+00:00'}])
@@ -876,8 +877,9 @@ class ZoomAttendanceTests(TestCase):
         zoom_attendance.apply_reports([self.report([], status='not_found', message='No meeting held')], now=self.after)
         check = ZoomAttendanceCheck.objects.get(event=self.event)
         self.assertEqual((check.status, check.attempts), ('not_found', 1))
-        self.assertEqual(zoom_attendance.meetings_to_check(self.after + timedelta(minutes=10)), [])
-        self.assertEqual(len(zoom_attendance.meetings_to_check(self.after + timedelta(minutes=31))), 1)
+        # Asked again at the next worker cycle (every 5 minutes), not before.
+        self.assertEqual(zoom_attendance.meetings_to_check(self.after + timedelta(minutes=4)), [])
+        self.assertEqual(len(zoom_attendance.meetings_to_check(self.after + timedelta(minutes=5))), 1)
         self.assertEqual(zoom_attendance.meetings_to_check(self.after + timedelta(days=3)), [])
         # Nobody is marked without a report.
         self.assertEqual(self.status(self.ivan).actual_attendance, 'unknown')

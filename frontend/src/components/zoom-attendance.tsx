@@ -20,12 +20,12 @@ function checkLine(report: ZoomReport) {
   const check = report.check;
   if (!report.meeting_id) return "This event has no Zoom link, so there is no Zoom report.";
   if (!check)
-    return "The Zoom report is read an hour after the event ends, then once more the next day.";
+    return "The Zoom report is read 10 minutes after the event ends, then once more the next day.";
   if (check.status === "fetched")
     return `Read from Zoom ${formatDateTime(check.fetched_at)}: ${check.participants} people joined. Anyone matched to a booking is marked attended, even briefly; under ${report.short_minutes} minutes is shown with a warning. Bookings nobody joined for are marked absent. A mark set by staff is never changed.`;
   if (check.status === "not_found")
-    return `${check.message || "Zoom has no report for this meeting yet."} Asked again every 30 minutes for three days.`;
-  return `${check.message || "Zoom refused to give the report."} Asked again every 30 minutes for two weeks after the event.`;
+    return `${check.message || "Zoom has no report for this meeting yet."} Asked again every 5 minutes for three days.`;
+  return `${check.message || "Zoom refused to give the report."} Asked again every 5 minutes for two weeks after the event.`;
 }
 
 /** Who joined the event's Zoom meeting and the booking each was matched to. Directors link the unmatched by hand. */

@@ -40,11 +40,13 @@ from .worklist import INACTIVE_BOOKING_STATUSES
 
 # Anyone who joined attended; a stay shorter than this is shown with a warning.
 SHORT_STAY_MINUTES = 10
-# Zoom's report is ready shortly after a meeting ends; read it an hour after, and once more the next day.
-FIRST_CHECK_AFTER = timedelta(hours=1)
+# Zoom's report is ready shortly after a meeting ends; first asked 10 minutes after the scheduled end, and read once
+# more the next day (late joiners, an overrun, the cloud recording).
+FIRST_CHECK_AFTER = timedelta(minutes=10)
 REFRESH_AFTER = timedelta(hours=24)
-# A meeting Zoom cannot find yet is asked about again every RETRY_EVERY until GIVE_UP_AFTER; a refusal until LOOKBACK.
-RETRY_EVERY = timedelta(minutes=30)
+# A meeting Zoom cannot find yet (its report not ready) is asked about again every RETRY_EVERY (each worker cycle)
+# until GIVE_UP_AFTER; a refusal until LOOKBACK.
+RETRY_EVERY = timedelta(minutes=5)
 GIVE_UP_AFTER = timedelta(days=3)
 LOOKBACK = timedelta(days=14)
 # Events without an end time are taken to last this long.
