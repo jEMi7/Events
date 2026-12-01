@@ -884,6 +884,25 @@ class ZoomAttendanceTests(TestCase):
         # Nobody is marked without a report.
         self.assertEqual(self.status(self.ivan).actual_attendance, 'unknown')
 
+    def test_the_meeting_is_the_one_the_bookings_link_to(self):
+        # The event kept its first link; the link was changed later and only the bookings have the new one.
+        new_link = 'https://us06web.zoom.us/j/89507110256?pwd=new'
+        Registration.objects.filter(event=self.event).exclude(pk=self.cancelled.pk).update(meeting_url=new_link)
+        self.cancelled.meeting_url = 'https://us06web.zoom.us/j/11111111111'
+        self.cancelled.save()
+        self.assertEqual(zoom_attendance.event_meeting_id(self.event), '89507110256')
+        self.assertEqual(zoom_attendance.meetings_to_check(self.after)[0]['meeting_id'], '89507110256')
+        # No booking links: the event's own.
+        Registration.objects.filter(event=self.event).update(meeting_url='')
+        self.assertEqual(zoom_attendance.event_meeting_id(self.event), '82574156051')
+
+    def test_a_link_corrected_after_a_read_is_read_again(self):
+        zoom_attendance.apply_reports([self.report([], status='not_found', message='No occurrence')], now=self.after)
+        self.assertEqual(zoom_attendance.meetings_to_check(self.after + timedelta(minutes=1)), [])
+        Registration.objects.filter(event=self.event).update(meeting_url='https://us06web.zoom.us/j/89507110256')
+        due = zoom_attendance.meetings_to_check(self.after + timedelta(minutes=1))
+        self.assertEqual([item['meeting_id'] for item in due], ['89507110256'])
+
     def test_a_refusal_is_retried_until_the_lookback_so_a_scope_added_later_still_counts(self):
         zoom_attendance.apply_reports([self.report([], status='failed', message='The Zoom app needs the scope report:read:admin')], now=self.after)
         self.assertEqual(len(zoom_attendance.meetings_to_check(self.after + timedelta(days=5))), 1)

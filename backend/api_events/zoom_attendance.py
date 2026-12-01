@@ -22,12 +22,14 @@ rematch_zoom_attendance), so a matching change reaches events read before it.
 Rows that match no booking stay listed on the event for a director to link.
 """
 import re
+from collections import Counter
 import unicodedata
 import uuid
 from datetime import timedelta
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Prefetch, Q
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -63,6 +65,21 @@ def meeting_id(url):
     return match.group(1) if match else ''
 
 
+def event_meeting_id(event, bookings=None):
+    """The Zoom meeting the event ran on: the one most of its active bookings link to (the link attendees were sent),
+    else the event's own. The event keeps the first link it was synced with, so a link changed later reaches only
+    the bookings. A tie keeps the event's own link when it is among the most common."""
+    bookings = event.registrations.all() if bookings is None else bookings
+    counts = Counter(meeting_id(b.meeting_url) for b in bookings
+                     if (b.booking_status or '').strip().lower() not in INACTIVE_BOOKING_STATUSES)
+    counts.pop('', None)
+    own = meeting_id(event.meeting_url)
+    if not counts:
+        return own
+    top = max(counts.values())
+    return own if counts.get(own) == top else counts.most_common(1)[0][0]
+
+
 def event_end(event):
     return event.end_at or (event.start_at + DEFAULT_LENGTH if event.start_at else None)
 
@@ -85,12 +102,17 @@ def is_due(event, check, now):
 def meetings_to_check(now=None):
     """[{event_id, meeting_id, start_at, end_at}] for the Communication Centre to read from Zoom."""
     now = now or timezone.now()
-    events = (Event.objects.exclude(meeting_url='').filter(start_at__gte=now - LOOKBACK, start_at__lte=now - FIRST_CHECK_AFTER)
-              .select_related('zoom_check').order_by('start_at'))
+    links = Prefetch('registrations', queryset=Registration.objects.only('event_id', 'meeting_url', 'booking_status'))
+    events = (Event.objects.filter(Q(meeting_url__gt='') | Q(registrations__meeting_url__gt=''))
+              .filter(start_at__gte=now - LOOKBACK, start_at__lte=now - FIRST_CHECK_AFTER).distinct()
+              .select_related('zoom_check').prefetch_related(links).order_by('start_at'))
     due = []
     for event in events:
-        meeting = meeting_id(event.meeting_url)
-        if meeting and is_due(event, getattr(event, 'zoom_check', None), now):
+        meeting = event_meeting_id(event)
+        check = getattr(event, 'zoom_check', None)
+        # A link corrected after a read means a different meeting: read it again, once the event is due at all.
+        moved = check is not None and check.meeting_id and check.meeting_id != meeting
+        if meeting and (is_due(event, check, now) or (moved and is_due(event, None, now))):
             due.append({'event_id': str(event.pk), 'meeting_id': meeting, 'start_at': event.start_at.isoformat(),
                         'end_at': event_end(event).isoformat()})
         if len(due) == CHECK_LIMIT:
@@ -323,7 +345,7 @@ def apply_reports(reports, now=None):
 def _apply(event, item, now):
     event = Event.objects.select_for_update().get(pk=event.pk)
     check = ZoomAttendanceCheck.objects.filter(event=event).first() or ZoomAttendanceCheck(event=event)
-    check.meeting_id = _text(item.get('meeting_id'), 20) or meeting_id(event.meeting_url)
+    check.meeting_id = _text(item.get('meeting_id'), 20) or event_meeting_id(event)
     check.checked_at, check.attempts = now, check.attempts + 1
     check.message = _text(item.get('message'), 500)
     if item['status'] != ZoomCheckStatus.FETCHED:
@@ -438,7 +460,7 @@ def event_report(event):
     check = ZoomAttendanceCheck.objects.filter(event=event).first()
     participants = ZoomParticipant.objects.filter(event=event).select_related('booking__person')
     return {
-        'meeting_id': meeting_id(event.meeting_url),
+        'meeting_id': event_meeting_id(event),
         'short_minutes': SHORT_STAY_MINUTES,
         'check': None if check is None else {
             'status': check.status, 'message': check.message, 'participants': check.participants,
