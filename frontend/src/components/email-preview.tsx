@@ -24,14 +24,33 @@ const STYLE = `
     font-size:15px;padding:12px 22px;border-radius:6px}
   p.note{color:#6B6B6B;font-size:13px;line-height:1.5}
   .sign{margin:24px 0 0}
+  .sign p{margin:0;color:#222;font-size:14px;line-height:1.5}
+  .sign a.blue{color:#1F4FD8}
+  .sign a.plain{color:#222}
+  .logos{display:flex;gap:6px;margin:8px 0 0}
+  .logos img{display:block;height:120px;border:1px solid #E6E6E6;border-radius:6px;background:#fff}
 `;
+
+// The signature the Communication Centre adds to every recording email (email_signature.py there); the
+// "Book an Appointment" link is set on that server.
+const SIGNATURE =
+  `<div class="sign"><p><strong>Best Regards,</strong></p><p>Sarah Smith</p><p>Business Developer</p>` +
+  `<p>Contact: <em>+441622958772 or +441622958955</em></p>` +
+  `<p>Address: 39 Maidstone Innovation Centre, Gidds Pond Way, Weavering, Maidstone ME14 5FY</p>` +
+  `<p><em>Book a meeting with me to discuss this further, please use the following link</em>: ` +
+  `<a class="plain">Book an Appointment</a></p>` +
+  `<p>LinkedIn: <a class="blue">Kent Business College | LinkedIn</a></p>` +
+  `<p>Website: <a class="blue">www.kentbusinesscollege.com</a></p>` +
+  `<div class="logos"><img src="/images/email/kbc-crest.png" alt="Kent Business College">` +
+  `<img src="/images/email/pmi-training-partner.png" alt="PMI Authorized Training Partner">` +
+  `<img src="/images/email/cim-apprenticeship-provider.png" alt="CIM Accredited Apprenticeship Provider">` +
+  `</div></div>`;
 
 function documentFor(subject: string, firstName: string, html: string) {
   return (
     `<!doctype html><html><head><meta charset="utf-8"><style>${STYLE}</style></head><body><div class="card">` +
     `<div class="logo">Kent Business College</div><h2>${escapeHtml(subject || "Subject")}</h2>` +
-    `<p>Hello ${escapeHtml(firstName)},</p>${html}` +
-    `<p class="sign">Kind regards,<br>The Events Team<br>Kent Business College</p></div></body></html>`
+    `<p>Hello ${escapeHtml(firstName)},</p>${html}${SIGNATURE}</div></body></html>`
   );
 }
 

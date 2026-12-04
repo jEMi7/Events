@@ -273,7 +273,8 @@ function TemplateEditor({
             {draft.id ? draft.name || "Template" : "New template"}
           </DialogTitle>
           <DialogDescription>
-            Each email starts "Hello [first name]," and ends with the Events Team sign-off.
+            Each email starts "Hello [first name]," and ends with Sarah Smith's signature and the
+            college logos.
           </DialogDescription>
         </DialogHeader>
 
