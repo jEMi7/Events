@@ -355,6 +355,32 @@ class ZoomAttendanceCheck(models.Model):
         constraints = [models.CheckConstraint(condition=Q(status__in=ZoomCheckStatus.values), name='zoom_check_status_valid')]
 
 
+class EmailAudience(models.TextChoices):
+    ATTENDED = 'attended', 'Attended'
+    ABSENT = 'absent', 'Absent'
+
+
+class EmailTemplate(models.Model):
+    """A follow-up email a director wrote for the people who attended an event, or for those who missed it
+    (email_templates.py). Its subject and body hold fields such as {first_name}; the body uses light formatting."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=120, unique=True)
+    audience = models.CharField(max_length=10, choices=EmailAudience.choices)
+    # Comma-separated words found in the names of the events it is for ("PMP, Project Management Professional").
+    match_words = models.CharField(max_length=500, blank=True)
+    subject = models.CharField(max_length=180)
+    body = models.TextField()
+    archived = models.BooleanField(default=False)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    created_at = models.DateTimeField(default=django_timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['archived', 'name']
+        constraints = [models.CheckConstraint(condition=Q(audience__in=EmailAudience.values), name='email_template_audience_valid')]
+
+
 class RecordingEmail(models.Model):
     """One press of "Email the recording": the wording a director chose and who it went to (recording_email.py)."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -389,6 +415,13 @@ class RecordingEmailRecipient(models.Model):
     detail = models.CharField(max_length=500, blank=True)
     sent_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
+    # Templated copies (empty on copies sent with the batch's own wording): which group the person was emailed as,
+    # the template, and the email exactly as it went out (the template may change later).
+    audience = models.CharField(max_length=10, blank=True)
+    template = models.ForeignKey(EmailTemplate, on_delete=models.PROTECT, null=True, blank=True, related_name='copies')
+    subject = models.CharField(max_length=180, blank=True)
+    message_text = models.TextField(blank=True)
+    message_html = models.TextField(blank=True)
 
     class Meta:
         ordering = ['name', 'id']

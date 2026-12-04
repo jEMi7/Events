@@ -186,6 +186,10 @@ export function useEventZoom(eventId: string) {
 
 export type RecordingEmailStatus = "queued" | "sent" | "dry_run" | "failed";
 
+export type EmailAudience = "attended" | "absent";
+/** The group a booked person is emailed as; "unknown" (no attendance yet) must be moved to a group first. */
+export type EmailGroup = EmailAudience | "unknown";
+
 export type RecordingEmailPerson = {
   booking_id: string;
   name: string;
@@ -193,22 +197,35 @@ export type RecordingEmailPerson = {
   booking_status: string;
   /** Cancelled in Eventbrite: listed, but not ticked to start with. */
   cancelled: boolean;
-  attended: boolean;
+  /** From the attendance mark: attended for 10+ minutes in Zoom (or marked by a person), absent, or not known. */
+  group: EmailGroup;
+  group_reason: string;
+  minutes: number | null;
   /** This address's latest recording email for the event, if any. */
   status: RecordingEmailStatus | null;
   detail: string;
+  sent_as: EmailAudience | "";
   sent_at: string | null;
   /** Has a valid email and has not been sent (or queued) the recording already. */
   can_send: boolean;
   reason: string;
 };
 
+export type EmailTemplateOption = {
+  id: string;
+  name: string;
+  audience: EmailAudience;
+  ready: boolean;
+};
+
 export type RecordingEmailDraft = {
-  subject: string;
-  message: string;
   /** The Zoom cloud recording, when the Communication Centre found one. */
   recording_url: string;
   passcode: string;
+  short_minutes: number;
+  templates: EmailTemplateOption[];
+  /** The template to start with for each group: the last one sent for this event, or one matching its name. */
+  suggested: Partial<Record<EmailAudience, string>>;
   people: RecordingEmailPerson[];
   batches: {
     id: string;
@@ -220,7 +237,59 @@ export type RecordingEmailDraft = {
   }[];
 };
 
-/** Director only: the booked people and default wording for "Email the recording". */
+export type EmailTemplate = {
+  id: string;
+  name: string;
+  audience: EmailAudience;
+  match_words: string;
+  subject: string;
+  body: string;
+  archived: boolean;
+  /** Why it cannot be sent yet (empty when it can). */
+  problems: string[];
+  uses: number;
+  updated_at: string | null;
+  updated_by: string;
+};
+
+/** Director only: every follow-up email template. */
+export function useEmailTemplates() {
+  return useQuery({
+    queryKey: ["email-templates"],
+    queryFn: () => api<{ templates: EmailTemplate[]; fields: string[] }>("email-templates/"),
+  });
+}
+
+export type EmailPreview = {
+  subject: string;
+  text: string;
+  /** The body fragment (only safe, escaped tags), shown inside the college layout. */
+  html: string;
+  problems: string[];
+  first_name: string;
+};
+
+export type EmailPreviewInput = {
+  subject: string;
+  body: string;
+  event_id?: string;
+  booking_id?: string;
+  recording_url?: string;
+  passcode?: string;
+};
+
+/** The email as one person gets it (a sample person and event when none is given). Rendered by the server. */
+export function useEmailPreview(input: EmailPreviewInput | null) {
+  return useQuery({
+    queryKey: ["email-preview", input],
+    enabled: input !== null,
+    queryFn: () => api<EmailPreview>("email-templates/preview/", { method: "POST", body: input }),
+    placeholderData: (previous) => previous,
+    staleTime: 60 * 1000,
+  });
+}
+
+/** Director only: the booked people in their groups, the templates and the recording for "Email the recording". */
 export function useRecordingEmail(eventId: string, enabled = true) {
   return useQuery({
     queryKey: ["recording-email", eventId],

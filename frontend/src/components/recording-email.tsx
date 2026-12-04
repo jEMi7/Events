@@ -1,7 +1,9 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
+import { Link } from "@tanstack/react-router";
 import { Mail, Send } from "lucide-react";
 
 import { ErrorState, LoadingRows } from "@/components/data-states";
+import { EmailPreview } from "@/components/email-preview";
 import { SoftBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -15,15 +17,26 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatDateTime } from "@/lib/domain";
 import { useSendRecordingEmail } from "@/lib/mutations";
-import { useRecordingEmail } from "@/lib/queries";
+import { useEmailTemplates, useRecordingEmail } from "@/lib/queries";
 import type {
+  EmailAudience,
+  EmailGroup,
+  EmailTemplateOption,
   RecordingEmailDraft,
   RecordingEmailPerson,
   RecordingEmailStatus,
 } from "@/lib/queries";
+import { cn } from "@/lib/utils";
 
 const STATUS: Record<
   RecordingEmailStatus,
@@ -42,6 +55,7 @@ function PersonStatus({ person }: { person: RecordingEmailPerson }) {
       <SoftBadge tone={status.tone}>
         <span title={person.detail || undefined}>
           {status.label}
+          {person.sent_as ? ` (${person.sent_as})` : ""}
           {person.sent_at ? ` ${formatDateTime(person.sent_at)}` : ""}
         </span>
       </SoftBadge>
@@ -52,49 +66,107 @@ function PersonStatus({ person }: { person: RecordingEmailPerson }) {
   return null;
 }
 
-/** The email as the Communication Centre will send it, in the college template. */
-function Preview({
-  subject,
-  message,
-  url,
-  passcode,
+type Mode = "attended" | "absent" | "both";
+
+const MODES: { key: Mode; label: string }[] = [
+  { key: "attended", label: "Attended" },
+  { key: "absent", label: "Absent" },
+  { key: "both", label: "Both" },
+];
+
+const GROUPS: { key: EmailGroup; label: string; empty: string }[] = [
+  { key: "attended", label: "Attended", empty: "Nobody here yet." },
+  { key: "absent", label: "Absent", empty: "Nobody here yet." },
+  {
+    key: "unknown",
+    label: "Not known yet",
+    empty: "",
+  },
+];
+
+const inMode = (mode: Mode, group: EmailGroup) =>
+  group !== "unknown" && (mode === "both" || mode === group);
+
+function GroupSwitch({
+  value,
+  disabled,
+  onChange,
+  name,
 }: {
-  subject: string;
-  message: string;
-  url: string;
-  passcode: string;
+  value: EmailGroup;
+  disabled: boolean;
+  onChange: (value: EmailAudience) => void;
+  name: string;
 }) {
   return (
-    <div className="rounded-xl bg-[#F9F4EC] p-4">
-      <div className="space-y-3 rounded-lg bg-white p-5 text-sm leading-relaxed text-[#4C4C4C]">
-        <p className="text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground">
-          Kent Business College
-        </p>
-        <h3 className="text-lg font-semibold text-[#241453]">{subject || "Subject"}</h3>
-        <p>Hello [first name],</p>
-        {message
-          .split(/\n\s*\n/)
-          .filter((part) => part.trim())
-          .map((part, index) => (
-            <p key={index} className="whitespace-pre-line">
-              {part}
-            </p>
+    <div
+      className="flex shrink-0 overflow-hidden rounded-lg border border-border"
+      role="group"
+      aria-label={`Group for ${name}`}
+    >
+      {(["attended", "absent"] as const).map((key) => (
+        <button
+          key={key}
+          type="button"
+          disabled={disabled}
+          aria-pressed={value === key}
+          onClick={() => onChange(key)}
+          className={cn(
+            "px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50",
+            value === key
+              ? key === "attended"
+                ? "bg-success text-success-foreground"
+                : "bg-primary text-primary-foreground"
+              : "bg-card text-muted-foreground hover:bg-muted",
+          )}
+        >
+          {key === "attended" ? "Attended" : "Absent"}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function TemplatePicker({
+  audience,
+  value,
+  options,
+  onChange,
+}: {
+  audience: EmailAudience;
+  value: string;
+  options: EmailTemplateOption[];
+  onChange: (value: string) => void;
+}) {
+  const sorted = [...options].sort(
+    (a, b) =>
+      Number(b.audience === audience) - Number(a.audience === audience) ||
+      a.name.localeCompare(b.name),
+  );
+  const chosen = options.find((option) => option.id === value);
+  return (
+    <div className="space-y-1.5">
+      <Label>
+        {audience === "attended" ? "Template for the attended" : "Template for the absent"}
+      </Label>
+      <Select value={value || undefined} onValueChange={onChange}>
+        <SelectTrigger aria-label={`Template for the ${audience}`}>
+          <SelectValue placeholder="Choose a template" />
+        </SelectTrigger>
+        <SelectContent>
+          {sorted.map((option) => (
+            <SelectItem key={option.id} value={option.id}>
+              {option.name}
+              {option.ready ? "" : " (needs fixing)"}
+            </SelectItem>
           ))}
-        <p>
-          <span className="inline-block rounded-md bg-[#241453] px-5 py-2.5 font-semibold text-white">
-            Watch the recording
-          </span>
+        </SelectContent>
+      </Select>
+      {chosen && !chosen.ready ? (
+        <p className="text-xs text-destructive">
+          This template needs fixing on the Email templates page before it can be sent.
         </p>
-        {passcode ? <p className="text-xs text-[#6B6B6B]">Passcode: {passcode}</p> : null}
-        {!url ? <p className="text-xs text-destructive">Add the recording link above.</p> : null}
-        <p>
-          Kind regards,
-          <br />
-          The Events Team
-          <br />
-          Kent Business College
-        </p>
-      </div>
+      ) : null}
     </div>
   );
 }
@@ -109,18 +181,48 @@ function Form({
   onDone: () => void;
 }) {
   const send = useSendRecordingEmail();
+  const fullTemplates = useEmailTemplates();
   const [url, setUrl] = useState(draft.recording_url);
   const [passcode, setPasscode] = useState(draft.passcode);
-  const [subject, setSubject] = useState(draft.subject);
-  const [message, setMessage] = useState(draft.message);
-  const sendable = useMemo(() => draft.people.filter((person) => person.can_send), [draft.people]);
-  // Everyone who can be sent it is ticked, except bookings cancelled in Eventbrite.
-  const [selected, setSelected] = useState<Set<string>>(
-    () =>
-      new Set(sendable.filter((person) => !person.cancelled).map((person) => person.booking_id)),
+  const [mode, setMode] = useState<Mode>("both");
+  const [templates, setTemplates] = useState<Partial<Record<EmailAudience, string>>>(
+    draft.suggested,
   );
-  const allSelected =
-    sendable.length > 0 && sendable.every((person) => selected.has(person.booking_id));
+  // The group each person is emailed as; moving someone changes this email only, not their attendance mark.
+  const [groups, setGroups] = useState<Record<string, EmailGroup>>(() =>
+    Object.fromEntries(draft.people.map((person) => [person.booking_id, person.group])),
+  );
+  const groupOf = (person: RecordingEmailPerson, from = groups): EmailGroup =>
+    from[person.booking_id] ?? "unknown";
+  const selectable = (person: RecordingEmailPerson, group: EmailGroup) =>
+    person.can_send && group !== "unknown";
+  const pick = (nextMode: Mode, nextGroups: Record<string, EmailGroup>) =>
+    new Set(
+      draft.people
+        .filter(
+          (person) =>
+            selectable(person, groupOf(person, nextGroups)) &&
+            !person.cancelled &&
+            inMode(nextMode, groupOf(person, nextGroups)),
+        )
+        .map((person) => person.booking_id),
+    );
+  const [selected, setSelected] = useState<Set<string>>(() => pick("both", groups));
+
+  const chooseMode = (next: Mode) => {
+    setMode(next);
+    setSelected(pick(next, groups));
+  };
+  const move = (person: RecordingEmailPerson, group: EmailAudience) => {
+    const next = { ...groups, [person.booking_id]: group };
+    setGroups(next);
+    setSelected((previous) => {
+      const updated = new Set(previous);
+      if (person.can_send && inMode(mode, group)) updated.add(person.booking_id);
+      else updated.delete(person.booking_id);
+      return updated;
+    });
+  };
   const toggle = (id: string, on: boolean) =>
     setSelected((previous) => {
       const next = new Set(previous);
@@ -128,6 +230,35 @@ function Form({
       else next.delete(id);
       return next;
     });
+
+  const chosen = draft.people.filter((person) => selected.has(person.booking_id));
+  const count = (group: EmailAudience) =>
+    chosen.filter((person) => groupOf(person) === group).length;
+  const counts = { attended: count("attended"), absent: count("absent") };
+  const needed = (["attended", "absent"] as const).filter((group) => counts[group] > 0);
+  const option = (id?: string) => draft.templates.find((template) => template.id === id);
+  const missing = needed.filter((group) => !option(templates[group]));
+  const notReady = needed.filter(
+    (group) => option(templates[group]) && !option(templates[group])!.ready,
+  );
+  const unknown = draft.people.filter((person) => groupOf(person) === "unknown" && person.can_send);
+  const [previewGroup, setPreviewGroup] = useState<EmailAudience>("attended");
+  const previewTemplate = fullTemplates.data?.templates.find(
+    (template) => template.id === templates[previewGroup],
+  );
+  const previewPerson =
+    chosen.find((person) => groupOf(person) === previewGroup) ??
+    draft.people.find((person) => groupOf(person) === previewGroup);
+
+  const blocker = !url.trim()
+    ? "Add the recording link."
+    : chosen.length === 0
+      ? "Select at least one person."
+      : missing.length
+        ? `Choose a template for the ${missing.join(" and ")}.`
+        : notReady.length
+          ? `The ${notReady.join(" and ")} template needs fixing first.`
+          : "";
 
   return (
     <>
@@ -158,106 +289,192 @@ function Form({
               Filled in from the Zoom recording.
             </p>
           ) : null}
-          <div className="space-y-1.5">
-            <Label htmlFor="recording-subject">Subject</Label>
-            <Input
-              id="recording-subject"
-              value={subject}
-              maxLength={180}
-              onChange={(event) => setSubject(event.target.value)}
-            />
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            {(["attended", "absent"] as const).map((group) => (
+              <TemplatePicker
+                key={group}
+                audience={group}
+                value={templates[group] ?? ""}
+                options={draft.templates}
+                onChange={(value) => setTemplates((previous) => ({ ...previous, [group]: value }))}
+              />
+            ))}
           </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="recording-message">Message</Label>
-            <Textarea
-              id="recording-message"
-              rows={7}
-              value={message}
-              maxLength={5000}
-              onChange={(event) => setMessage(event.target.value)}
-            />
-            <p className="text-xs text-muted-foreground">
-              Each email starts "Hello [first name]," and ends with the recording button and
-              sign-off.
+          {draft.templates.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              No templates yet. Create them on the{" "}
+              <Link to="/email-templates" className="font-medium text-primary underline">
+                Email templates
+              </Link>{" "}
+              page.
             </p>
-          </div>
-          <Preview subject={subject} message={message} url={url} passcode={passcode} />
+          ) : null}
+
+          <Tabs
+            value={previewGroup}
+            onValueChange={(value) => setPreviewGroup(value as EmailAudience)}
+          >
+            <TabsList>
+              <TabsTrigger value="attended">Attended email</TabsTrigger>
+              <TabsTrigger value="absent">Absent email</TabsTrigger>
+            </TabsList>
+          </Tabs>
+          {previewTemplate ? (
+            <>
+              <p className="text-xs text-muted-foreground">
+                As {previewPerson ? previewPerson.name || "this person" : "a sample person"} will
+                get it.
+              </p>
+              <EmailPreview
+                input={{
+                  subject: previewTemplate.subject,
+                  body: previewTemplate.body,
+                  event_id: eventId,
+                  ...(previewPerson ? { booking_id: previewPerson.booking_id } : {}),
+                  ...(url.trim() ? { recording_url: url.trim() } : {}),
+                  passcode: passcode.trim(),
+                }}
+              />
+            </>
+          ) : (
+            <p className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+              Choose a template for the {previewGroup} to see the email.
+            </p>
+          )}
         </div>
 
-        <div className="flex min-h-0 flex-col">
-          <div className="flex items-center justify-between gap-2 pb-2">
-            <label className="flex items-center gap-2 text-sm font-medium">
-              <Checkbox
-                checked={allSelected}
-                disabled={sendable.length === 0}
-                onCheckedChange={(value) =>
-                  setSelected(
-                    value ? new Set(sendable.map((person) => person.booking_id)) : new Set(),
-                  )
-                }
-              />
-              Everyone booked ({selected.size} of {draft.people.length} selected)
-            </label>
+        <div className="flex min-h-0 flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div
+              className="flex overflow-hidden rounded-xl border border-border"
+              role="group"
+              aria-label="Who to email"
+            >
+              {MODES.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  aria-pressed={mode === item.key}
+                  onClick={() => chooseMode(item.key)}
+                  className={cn(
+                    "px-4 py-2 text-sm font-medium transition-colors",
+                    mode === item.key
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-card text-muted-foreground hover:bg-muted",
+                  )}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {chosen.length} selected · {counts.attended} attended · {counts.absent} absent
+            </p>
           </div>
-          <ul className="max-h-[520px] divide-y divide-border overflow-y-auto rounded-xl border border-border">
-            {draft.people.map((person) => (
-              <li key={person.booking_id} className="flex items-center gap-3 px-3 py-2.5">
-                <Checkbox
-                  checked={selected.has(person.booking_id)}
-                  disabled={!person.can_send}
-                  aria-label={`Send to ${person.name}`}
-                  onCheckedChange={(value) => toggle(person.booking_id, Boolean(value))}
-                />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-foreground">
-                    {person.name || "Unnamed"}
-                    {person.attended ? (
-                      <span className="ml-2 text-xs font-normal text-success">attended</span>
-                    ) : null}
-                  </p>
-                  <p className="truncate text-xs text-muted-foreground">
-                    {person.email || "No email"}
-                  </p>
-                </div>
-                <PersonStatus person={person} />
-              </li>
-            ))}
-          </ul>
+          {unknown.length ? (
+            <p className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground">
+              {unknown.length} {unknown.length === 1 ? "person has" : "people have"} no attendance
+              yet. Put them in Attended or Absent to email them.
+            </p>
+          ) : null}
+          <p className="text-xs text-muted-foreground">
+            Under {draft.short_minutes} minutes in Zoom counts as absent. Moving someone changes
+            this email only, not their attendance mark.
+          </p>
+
+          <div className="max-h-[560px] space-y-3 overflow-y-auto">
+            {GROUPS.map((section) => {
+              const people = draft.people.filter((person) => groupOf(person) === section.key);
+              if (section.key === "unknown" && people.length === 0) return null;
+              return (
+                <section key={section.key} className="rounded-xl border border-border">
+                  <h3 className="flex items-center justify-between border-b border-border bg-muted/40 px-3 py-2 text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                    {section.label}
+                    <span>{people.length}</span>
+                  </h3>
+                  {people.length === 0 ? (
+                    <p className="px-3 py-3 text-xs text-muted-foreground">{section.empty}</p>
+                  ) : (
+                    <ul className="divide-y divide-border">
+                      {people.map((person) => {
+                        const group = groupOf(person);
+                        return (
+                          <li
+                            key={person.booking_id}
+                            className="flex items-center gap-3 px-3 py-2.5"
+                          >
+                            <Checkbox
+                              checked={selected.has(person.booking_id)}
+                              disabled={!selectable(person, group)}
+                              aria-label={`Send to ${person.name}`}
+                              onCheckedChange={(value) => toggle(person.booking_id, Boolean(value))}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-sm font-medium text-foreground">
+                                {person.name || "Unnamed"}
+                                {person.minutes ? (
+                                  <span className="ml-2 text-xs font-normal text-muted-foreground">
+                                    {person.minutes} min in Zoom
+                                  </span>
+                                ) : null}
+                              </p>
+                              <p className="truncate text-xs text-muted-foreground">
+                                {person.email || "No email"}
+                                {group !== person.group
+                                  ? " · moved"
+                                  : person.group_reason
+                                    ? ` · ${person.group_reason}`
+                                    : ""}
+                              </p>
+                            </div>
+                            <PersonStatus person={person} />
+                            <GroupSwitch
+                              value={group}
+                              name={person.name}
+                              disabled={!person.can_send}
+                              onChange={(value) => move(person, value)}
+                            />
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </section>
+              );
+            })}
+          </div>
         </div>
       </div>
       <DialogFooter className="items-center gap-2 sm:justify-between">
         <p className="text-xs text-muted-foreground">
-          Sent by the Communication Centre from its Microsoft 365 mailbox within about five minutes.
-          Nobody gets the same recording twice.
+          {blocker ||
+            "Sent by the Communication Centre from its Microsoft 365 mailbox within about five minutes. Nobody gets the same recording twice."}
         </p>
         <div className="flex gap-2">
           <Button variant="ghost" onClick={onDone}>
             Close
           </Button>
           <Button
-            disabled={
-              send.isPending ||
-              selected.size === 0 ||
-              !url.trim() ||
-              !subject.trim() ||
-              !message.trim()
-            }
+            disabled={send.isPending || Boolean(blocker)}
             onClick={() =>
               send.mutate(
                 {
                   eventId,
-                  subject,
-                  message,
                   recording_url: url.trim(),
                   passcode: passcode.trim(),
-                  booking_ids: [...selected],
+                  templates: Object.fromEntries(needed.map((group) => [group, templates[group]!])),
+                  recipients: chosen.map((person) => ({
+                    booking_id: person.booking_id,
+                    audience: groupOf(person) as EmailAudience,
+                  })),
                 },
                 { onSuccess: () => setSelected(new Set()) },
               )
             }
           >
             <Send className="size-4" />
-            {send.isPending ? "Sending…" : `Send to ${selected.size}`}
+            {send.isPending ? "Sending…" : `Send to ${chosen.length}`}
           </Button>
         </div>
       </DialogFooter>
@@ -280,14 +497,14 @@ export function RecordingEmailDialog({
   const draft = useRecordingEmail(eventId, open);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-5xl">
+      <DialogContent className="max-h-[94vh] overflow-y-auto sm:max-w-6xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Mail className="size-5 text-primary" /> Email the recording
           </DialogTitle>
           <DialogDescription>
-            Send the recording of {eventName} to the people who booked it, whether or not they
-            attended.
+            Send the recording of {eventName} with a follow-up email: one template for the people
+            who attended, another for those who missed it.
           </DialogDescription>
         </DialogHeader>
         {draft.isLoading ? (
@@ -330,7 +547,8 @@ export function RecordingEmailSummary({
       </div>
       {draft.isLoading ? null : batches.length === 0 ? (
         <p className="mt-2 text-sm text-muted-foreground">
-          The recording has not been emailed yet. Send it to everyone who booked, attended or not.
+          The recording has not been emailed yet. Send it to the attended, the absent, or both, each
+          with their own template.
         </p>
       ) : (
         <ul className="mt-3 divide-y divide-border text-sm">

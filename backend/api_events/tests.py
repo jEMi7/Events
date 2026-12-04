@@ -9,11 +9,11 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from .models import (
-    ActivityLog, CallbackTask, ContactNote, Event, EventAllocation, EventbriteAttendee,
-    EventbriteEvent, EventCall, FeedbackCall, OperationalStatus, Person, Registration, SyncRun,
+    ActivityLog, CallbackTask, ContactNote, EmailTemplate, Event, EventAllocation, EventbriteAttendee,
+    EventbriteEvent, EventCall, FeedbackCall, OperationalStatus, Person, RecordingEmail, Registration, SyncRun,
     ZoomAttendanceCheck, ZoomParticipant,
 )
-from . import calls as calls_module, intake, keys, services, stats as stats_module, windows, zoom_attendance
+from . import calls as calls_module, email_templates, intake, keys, services, stats as stats_module, windows, zoom_attendance
 
 User = get_user_model()
 LONDON = ZoneInfo('Europe/London')
@@ -1125,19 +1125,121 @@ class ReminderEmailTests(TestCase):
         self.assertEqual((by_name['Three Person']['found'], by_name['Three Person']['day_before_sent_at']), (False, None))
 
 
-class RecordingEmailTests(TestCase):
-    """Email the recording to the booked (recording_email.py) and the attendance list export."""
+ATTENDED_BODY = """Thank you for attending {event_name} on {event_date}.
+
+{recording_button}
+
+# Next steps
+
+1. **Sign** the [agreement](https://sign.example.test/a?x=1&y=2).
+2. Book a call.
+
+- Funding <covered>
+"""
+
+
+class EmailTemplateRenderTests(TestCase):
+    """email_templates.py: the light formatting, the fields, and what stops a template being sent."""
+
+    def render(self, body, subject='Hi {first_name}', values=None, url='https://zoom.us/rec/share/abc', passcode=''):
+        return email_templates.render(subject, body, values or email_templates.context(), url, passcode)
+
+    def test_formatting_and_fields(self):
+        email = self.render(ATTENDED_BODY, values={'first_name': 'Jo', 'full_name': 'Jo Bloggs', 'event_name': 'PMP & AI',
+                                                   'event_date': 'Thursday 3 December 2026'}, passcode='x1')
+        self.assertEqual(email['problems'], [])
+        self.assertEqual(email['subject'], 'Hi Jo')
+        self.assertEqual(email['html'], (
+            '<p>Thank you for attending PMP &amp; AI on Thursday 3 December 2026.</p>'
+            '<p class="button"><a href="https://zoom.us/rec/share/abc">Watch the recording</a></p>'
+            '<p class="note">Passcode: x1</p>'
+            '<h3>Next steps</h3>'
+            '<ol><li><strong>Sign</strong> the <a href="https://sign.example.test/a?x=1&amp;y=2">agreement</a>.</li>'
+            '<li>Book a call.</li></ol>'
+            '<ul><li>Funding &lt;covered&gt;</li></ul>'))
+        self.assertIn('Watch the recording: https://zoom.us/rec/share/abc\n\nPasscode: x1', email['text'])
+        self.assertIn('1. Sign the agreement (https://sign.example.test/a?x=1&y=2).\n2. Book a call.', email['text'])
+
+    def test_field_values_cannot_add_markup_or_links(self):
+        values = {'first_name': '<b>x</b>', 'full_name': '[x](https://evil.test)', 'event_name': '**E**', 'event_date': ''}
+        email = self.render('Hello {full_name} at {event_name}, {first_name}', values=values)
+        self.assertEqual(email['html'], '<p>Hello [x](https://evil.test) at **E**, &lt;b&gt;x&lt;/b&gt;</p>'
+                                        '<p class="button"><a href="https://zoom.us/rec/share/abc">Watch the recording</a></p>')
+
+    def test_problems_stop_sending(self):
+        problems = self.render('See [the form](ADD-LINK) and {surname}.\n\nWatch {recording_button} now')['problems']
+        self.assertEqual(len(problems), 3, problems)
+        self.assertIn('The link "the form" needs a web address starting https://', problems)
+        self.assertTrue(any('{surname}' in problem for problem in problems))
+        self.assertIn('Put {recording_button} on a line of its own.', problems)
+        self.assertIn('Add the recording link (https://).', self.render('Hi', url='http://zoom.us/x')['problems'])
+        self.assertTrue(email_templates.check('{recording_button}', 'Hi'))
+
+    def test_the_two_seeded_templates_only_need_their_links(self):
+        import re
+        from pathlib import Path
+        sql = (Path(__file__).resolve().parent.parent / 'sql' / '006_email_templates.sql').read_text(encoding='utf-8')
+        bodies = re.findall(r'\$tpl\$(.*?)\$tpl\$', sql, re.S)
+        self.assertEqual(len(bodies), 2)
+        for body in bodies:
+            problems = self.render(body)['problems']
+            self.assertTrue(problems)
+            self.assertTrue(all(problem.startswith('The link "') for problem in problems), problems)
+            fixed = self.render(body.replace('(ADD-LINK)', '(https://kentbusinesscollege.com/x)'))
+            self.assertEqual(fixed['problems'], [])
+            self.assertIn('<h3>Enrolment steps</h3><ol><li><strong>Sign the digital contract:</strong>', fixed['html'])
+
+
+class EmailTemplatePageTests(TestCase):
+    """The Email templates page: directors only; save, archive and preview."""
 
     def setUp(self):
         self.director = User.objects.create_user('director@example.test', full_name='Director', role='director', cc_user_id=1)
         self.agent = User.objects.create_user('agent@example.test', full_name='Agent', role='agent', cc_user_id=2)
-        self.event = Event.objects.create(master_event_key='rec', event_name='Project Control', meeting_url=ZOOM_URL,
+        self.client = APIClient()
+        self.client.force_authenticate(self.director)
+
+    def test_create_edit_archive_and_preview(self):
+        created = self.client.post('/api/v1/email-templates/', {
+            'name': 'PMP – Attended', 'audience': 'attended', 'match_words': ' PMP ,, Project Management ',
+            'subject': 'Thanks {first_name}', 'body': 'See [form](ADD-LINK)'}, format='json')
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.data['match_words'], 'PMP, Project Management')
+        self.assertEqual(len(created.data['problems']), 1)
+        url = f"/api/v1/email-templates/{created.data['id']}/"
+        edited = self.client.patch(url, {'body': 'See [form](https://example.test/form)'}, format='json')
+        self.assertEqual((edited.data['problems'], edited.data['subject']), ([], 'Thanks {first_name}'))
+        self.assertTrue(self.client.patch(url, {'archived': True}, format='json').data['archived'])
+        duplicate = self.client.post('/api/v1/email-templates/', {'name': 'pmp – attended', 'audience': 'absent',
+                                                                   'subject': 'x', 'body': 'y'}, format='json')
+        self.assertEqual((duplicate.status_code, list(duplicate.data)), (400, ['name']))
+        preview = self.client.post('/api/v1/email-templates/preview/', {'subject': 'Hi {first_name}', 'body': 'Hello'}, format='json')
+        self.assertEqual((preview.data['subject'], preview.data['first_name'], preview.data['problems']), ('Hi Alex', 'Alex', []))
+        self.assertEqual(len(self.client.get('/api/v1/email-templates/').data['templates']), 1)
+
+    def test_agents_cannot_see_or_change_templates(self):
+        self.client.force_authenticate(self.agent)
+        self.assertEqual(self.client.get('/api/v1/email-templates/').status_code, 403)
+        self.assertEqual(self.client.post('/api/v1/email-templates/preview/', {}, format='json').status_code, 403)
+
+
+class RecordingEmailTests(TestCase):
+    """Email the recording to the booked, by group and template (recording_email.py), and the attendance list export."""
+
+    def setUp(self):
+        self.director = User.objects.create_user('director@example.test', full_name='Director', role='director', cc_user_id=1)
+        self.agent = User.objects.create_user('agent@example.test', full_name='Agent', role='agent', cc_user_id=2)
+        self.event = Event.objects.create(master_event_key='rec', event_name='Fully Funded PMP with AI', meeting_url=ZOOM_URL,
                                           start_at=datetime.fromisoformat('2026-11-26T13:00:00+00:00'),
                                           end_at=datetime.fromisoformat('2026-11-26T15:00:00+00:00'))
         self.came = self.book('Came Along', 'came@example.test')
         self.missed = self.book('Missed It', 'MISSED@example.test')
         self.cancelled = self.book('Cancelled', 'cancelled@example.test', booking_status='Not Attending')
         self.no_email = self.book('No Email', '')
+        self.attended_template = EmailTemplate.objects.create(name='PMP – Attended', audience='attended', match_words='PMP',
+                                                              subject='Thanks, {first_name}', body='Thank you for attending {event_name}.')
+        self.absent_template = EmailTemplate.objects.create(name='PMP – Absent', audience='absent', match_words='PMP',
+                                                            subject='Sorry we missed you', body='We missed you at {event_name}.')
         self.client = APIClient()
         self.client.force_authenticate(self.director)
         self.url = f'/api/v1/events/{self.event.pk}/recording-email/'
@@ -1146,57 +1248,98 @@ class RecordingEmailTests(TestCase):
         person = Person.objects.create(identity_key=f'name:{name}', full_name=name, email=email)
         return Registration.objects.create(booking_key=name, event=self.event, person=person, **fields)
 
-    def send(self, ids, **extra):
-        return self.client.post(self.url, {'subject': 'Recording: Project Control', 'message': 'Thanks for booking.',
-                                           'recording_url': 'https://us06web.zoom.us/rec/share/abc', 'passcode': 'x1',
-                                           'booking_ids': [str(pk) for pk in ids], **extra}, format='json')
+    def send(self, recipients, templates=None, **extra):
+        templates = templates if templates is not None else {'attended': str(self.attended_template.pk),
+                                                              'absent': str(self.absent_template.pk)}
+        return self.client.post(self.url, {
+            'recording_url': 'https://us06web.zoom.us/rec/share/abc', 'passcode': 'x1', 'templates': templates,
+            'recipients': [{'booking_id': str(booking.pk), 'audience': audience} for booking, audience in recipients],
+            **extra}, format='json')
 
-    def test_draft_lists_everyone_booked_and_the_zoom_recording(self):
-        zoom_attendance.apply_reports([{'event_id': str(self.event.pk), 'status': 'fetched', 'participants': [],
-                                        'recording_url': 'https://us06web.zoom.us/rec/share/abc', 'recording_passcode': 'x1'}])
+    def test_draft_groups_everyone_booked_and_suggests_templates(self):
+        zoom_attendance.apply_reports([{'event_id': str(self.event.pk), 'status': 'fetched', 'participants': [
+            zoom_row_at('Came Along', 'came@example.test', '13:00:00', '14:00:00'),
+            zoom_row_at('Missed It', 'missed@example.test', '13:00:00', '13:04:00')],
+            'recording_url': 'https://us06web.zoom.us/rec/share/abc', 'recording_passcode': 'x1'}])
         data = self.client.get(self.url).data
         self.assertEqual((data['recording_url'], data['passcode']), ('https://us06web.zoom.us/rec/share/abc', 'x1'))
-        self.assertTrue(data['subject'].startswith('Recording: Project Control'))
+        self.assertEqual(data['suggested'], {'attended': str(self.attended_template.pk), 'absent': str(self.absent_template.pk)})
         people = {person['name']: person for person in data['people']}
         self.assertEqual(len(people), 4)
+        self.assertEqual((people['Came Along']['group'], people['Came Along']['minutes']), ('attended', 60))
+        # Zoom says attended, but for under 10 minutes: emailed as absent.
+        self.assertEqual((people['Missed It']['group'], people['Missed It']['group_reason']),
+                         ('absent', 'In Zoom for under 10 minutes'))
         self.assertEqual((people['Missed It']['email'], people['Missed It']['can_send']), ('missed@example.test', True))
         self.assertTrue(people['Cancelled']['cancelled'])
         self.assertEqual((people['No Email']['can_send'], people['No Email']['reason']), (False, 'No email address'))
 
+    def test_without_attendance_everyone_is_not_known(self):
+        groups = {person['group'] for person in self.client.get(self.url).data['people']}
+        self.assertEqual(groups, {'unknown'})
+
+    def test_a_persons_mark_wins_over_a_short_stay(self):
+        zoom_attendance.apply_reports([{'event_id': str(self.event.pk), 'status': 'fetched', 'participants': [
+            zoom_row_at('Missed It', 'missed@example.test', '13:00:00', '13:04:00')]}])
+        state = OperationalStatus.objects.get(booking=self.missed)
+        state.attendance_source = 'manual'
+        state.save()
+        people = {person['name']: person for person in self.client.get(self.url).data['people']}
+        self.assertEqual(people['Missed It']['group'], 'attended')
+
     def test_agents_cannot_send_or_see_it(self):
         self.client.force_authenticate(self.agent)
         self.assertEqual(self.client.get(self.url).status_code, 403)
-        self.assertEqual(self.send([self.came.pk]).status_code, 403)
+        self.assertEqual(self.send([(self.came, 'attended')]).status_code, 403)
 
-    def test_send_queues_one_copy_each_for_the_communication_centre_and_never_twice(self):
-        response = self.send([self.came.pk, self.missed.pk])
+    def test_each_group_gets_its_template_once(self):
+        # Moved freely: "Missed It" is sent the attended email.
+        response = self.send([(self.came, 'absent'), (self.missed, 'attended')])
         self.assertEqual((response.status_code, response.data['queued']), (201, 2))
         sync = APIClient().post('/api/v1/integration/sync/', {}, format='json', **KEY).data['recording_emails']
-        self.assertEqual(sorted(item['address'] for item in sync), ['came@example.test', 'missed@example.test'])
-        self.assertEqual(sync[0]['recording_url'], 'https://us06web.zoom.us/rec/share/abc')
+        by_address = {item['address']: item for item in sync}
+        self.assertEqual(sorted(by_address), ['came@example.test', 'missed@example.test'])
+        self.assertEqual(by_address['missed@example.test']['subject'], 'Thanks, Missed')
+        self.assertEqual(by_address['missed@example.test']['first_name'], 'Missed')
+        self.assertIn('<p>Thank you for attending Fully Funded PMP with AI.</p>', by_address['missed@example.test']['html'])
+        self.assertIn('Passcode: x1', by_address['came@example.test']['html'])
+        self.assertEqual(by_address['came@example.test']['message'].split('\n\n')[0], 'We missed you at Fully Funded PMP with AI.')
+        batch = RecordingEmail.objects.get()
+        self.assertEqual(batch.subject, 'PMP – Attended + PMP – Absent')
         # Sending again to the same people is refused while their copy is queued or sent.
-        self.assertEqual(self.send([self.came.pk]).status_code, 400)
-        results = [{'id': sync[0]['id'], 'status': 'sent'}, {'id': sync[1]['id'], 'status': 'failed', 'detail': 'Mailbox full'}]
+        self.assertEqual(self.send([(self.came, 'attended')]).status_code, 400)
+        results = [{'id': by_address['came@example.test']['id'], 'status': 'sent'},
+                   {'id': by_address['missed@example.test']['id'], 'status': 'failed', 'detail': 'Mailbox full'}]
         applied = APIClient().post('/api/v1/integration/recording-emails/', {'results': results}, format='json', **KEY)
         self.assertEqual(applied.data, {'applied': 2})
         people = {person['email']: person for person in self.client.get(self.url).data['people']}
-        failed, sent = sync[1]['address'], sync[0]['address']
-        self.assertEqual((people[failed]['status'], people[failed]['can_send']), ('failed', True))
-        self.assertEqual((people[sent]['status'], people[sent]['can_send']), ('sent', False))
-        # A failed copy can be sent again; an old copy's result is not applied twice.
-        failed_booking = self.came if failed == 'came@example.test' else self.missed
-        self.assertEqual(self.send([failed_booking.pk]).status_code, 201)
+        self.assertEqual((people['missed@example.test']['status'], people['missed@example.test']['can_send']), ('failed', True))
+        self.assertEqual((people['came@example.test']['status'], people['came@example.test']['sent_as']), ('sent', 'absent'))
+        # The last template sent to a group is suggested for it next time.
+        self.assertEqual(self.send([(self.missed, 'absent')]).status_code, 201)
         again = APIClient().post('/api/v1/integration/recording-emails/', {'results': results}, format='json', **KEY)
         self.assertEqual(again.data, {'applied': 0})
         self.assertTrue(ActivityLog.objects.filter(action='recording_email_sent').exists())
 
     def test_bad_input_is_refused(self):
-        self.assertEqual(self.send([self.came.pk], recording_url='http://insecure.example').status_code, 400)
+        self.assertEqual(self.send([(self.came, 'attended')], recording_url='http://insecure.example').status_code, 400)
         self.assertEqual(self.send([]).status_code, 400)
-        self.assertEqual(self.send([self.no_email.pk]).status_code, 400)
+        self.assertEqual(self.send([(self.came, 'unknown')]).status_code, 400)
+        self.assertEqual(self.send([(self.no_email, 'absent')]).status_code, 400)
+        # A group without a template, an archived template, or one that still needs fixing.
+        self.assertEqual(self.send([(self.came, 'attended')], templates={'absent': str(self.absent_template.pk)}).status_code, 400)
+        self.absent_template.archived = True
+        self.absent_template.save()
+        self.assertEqual(self.send([(self.came, 'absent')]).status_code, 400)
+        self.attended_template.body = 'See [the form](ADD-LINK)'
+        self.attended_template.save()
+        refused = self.send([(self.came, 'attended')])
+        self.assertEqual(refused.status_code, 400)
+        self.assertIn('needs fixing first', str(refused.data['templates']))
         other = Event.objects.create(master_event_key='other', event_name='Other')
         stranger = Registration.objects.create(booking_key='s', event=other, person=self.came.person)
-        self.assertEqual(self.send([stranger.pk]).status_code, 400)
+        self.assertEqual(self.send([(stranger, 'absent')]).status_code, 400)
+        self.assertFalse(RecordingEmail.objects.exists())
         self.assertEqual(APIClient().post('/api/v1/integration/recording-emails/', {'results': []}, format='json').status_code, 403)
 
     def test_attendance_export_has_only_the_attended_and_follows_later_links(self):

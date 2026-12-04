@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { api, ApiError } from "./api";
 import { ATTENDANCE_LABELS, INTENT_LABELS } from "./domain";
 import type { ActualAttendance, AttendanceIntent } from "./domain";
-import type { FeedbackOutcome, OperationalStatus } from "./queries";
+import type { EmailAudience, EmailTemplate, FeedbackOutcome, OperationalStatus } from "./queries";
 
 // Every change is one API call: the server records who did it, keeps the undo
 // history and the activity log, and refuses records outside the user's list.
@@ -140,11 +140,10 @@ export function useSendRecordingEmail() {
       ...body
     }: {
       eventId: string;
-      subject: string;
-      message: string;
       recording_url: string;
       passcode: string;
-      booking_ids: string[];
+      templates: Partial<Record<EmailAudience, string>>;
+      recipients: { booking_id: string; audience: EmailAudience }[];
     }) => api<{ queued: number }>(`events/${eventId}/recording-email/`, { method: "POST", body }),
     onSuccess: (result, { eventId }) => {
       void queryClient.invalidateQueries({ queryKey: ["recording-email", eventId] });
@@ -340,6 +339,38 @@ export function useRecordFeedback() {
     onSuccess: () => {
       invalidate();
       toast.success("Feedback saved");
+    },
+    onError,
+  });
+}
+
+export type EmailTemplateInput = {
+  name: string;
+  audience: EmailAudience;
+  match_words: string;
+  subject: string;
+  body: string;
+};
+
+/** Director only: create a template (no id) or change one; {archived} alone archives or restores it. */
+export function useSaveEmailTemplate() {
+  const queryClient = useQueryClient();
+  const onError = useOnError();
+  return useMutation({
+    mutationFn: ({
+      id,
+      ...body
+    }: Partial<EmailTemplateInput> & { id?: string; archived?: boolean }) =>
+      id
+        ? api<EmailTemplate>(`email-templates/${id}/`, { method: "PATCH", body })
+        : api<EmailTemplate>("email-templates/", { method: "POST", body }),
+    onSuccess: (template, input) => {
+      void queryClient.invalidateQueries({ queryKey: ["email-templates"] });
+      void queryClient.invalidateQueries({ queryKey: ["recording-email"] });
+      const keys = Object.keys(input).filter((key) => key !== "id");
+      if (keys.length === 1 && keys[0] === "archived")
+        toast.success(template.archived ? "Template archived" : "Template restored");
+      else toast.success(input.id ? "Template saved" : "Template created");
     },
     onError,
   });

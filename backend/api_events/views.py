@@ -14,7 +14,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from accounts import directory
-from . import allocation, calls, intake, models, recording_email, reminders, scope, services, stats, windows, worklist, zoom_attendance
+from . import allocation, calls, email_templates, intake, models, recording_email, reminders, scope, services, stats, windows, worklist, zoom_attendance
 from .permissions import ActiveUser, Director, DirectorWriteUserRead, IntegrationKey
 from .serializers import (
     ActivitySerializer, AttendanceActionSerializer,
@@ -90,8 +90,9 @@ class EventViewSet(MasterViewSet):
 
     @action(detail=True, methods=['get', 'post'], url_path='recording-email')
     def recording_email(self, request, pk=None):
-        """Director only. GET: the booked people and default wording; POST {"subject", "message", "recording_url",
-        "passcode", "booking_ids"}: queue the recording email for the Communication Centre to send."""
+        """Director only. GET: the booked people in their attended / absent / not known groups, the templates and the
+        Zoom recording; POST {"recording_url", "passcode", "templates": {"attended", "absent"}, "recipients":
+        [{"booking_id", "audience"}]}: queue each person's email for the Communication Centre to send."""
         event = self.get_object()
         if request.method == 'POST':
             queued = recording_email.queue(event, request.user, request.data)
@@ -456,6 +457,69 @@ class IntegrationCallsView(IntegrationView):
 
     def post(self, request):
         return Response({'applied': calls.apply_results(request.data.get('calls'))})
+
+
+class EmailTemplatesView(APIView):
+    """Director only. GET: every follow-up email template; POST: a new one (email_templates.py)."""
+    permission_classes = [Director]
+
+    def get(self, request):
+        return Response({'templates': email_templates.listing(), 'fields': list(email_templates.FIELDS)})
+
+    def post(self, request):
+        template = email_templates.save(request.data, request.user)
+        return Response(email_templates.row(template), status=201)
+
+
+class EmailTemplateView(APIView):
+    """Director only. GET one template; PATCH its fields, or {"archived": true|false}."""
+    permission_classes = [Director]
+
+    def _template(self, pk):
+        template = models.EmailTemplate.objects.select_related('updated_by').filter(pk=pk).first()
+        if template is None:
+            raise NotFound('No such template.')
+        return template
+
+    def get(self, request, pk):
+        return Response(email_templates.row(self._template(pk)))
+
+    def patch(self, request, pk):
+        template = self._template(pk)
+        current = {'name': template.name, 'audience': template.audience, 'match_words': template.match_words,
+                   'subject': template.subject, 'body': template.body}
+        template = email_templates.save({**current, **request.data}, request.user, template)
+        return Response(email_templates.row(template))
+
+
+class EmailTemplatePreviewView(APIView):
+    """Director only. POST {"subject", "body", "event_id"?, "booking_id"?, "recording_url"?, "passcode"?}: the email
+    as one person will get it, for a sample person and event when none is given."""
+    permission_classes = [Director]
+
+    def post(self, request):
+        data = request.data
+        event = person = None
+        if data.get('event_id'):
+            try:
+                event = scope.events(request.user, models.Event.objects.all()).filter(pk=data['event_id']).first()
+            except DjangoValidationError:
+                event = None
+            if event is None:
+                raise NotFound('No such event.')
+            if data.get('booking_id'):
+                try:
+                    booking = event.registrations.select_related('person').filter(pk=data['booking_id']).first()
+                except DjangoValidationError:
+                    booking = None
+                if booking is None:
+                    raise NotFound('No such booking on this event.')
+                person = booking.person
+        values = email_templates.context(event, person) if event else email_templates.context()
+        url = str(data.get('recording_url') or '').strip() or 'https://zoom.us/rec/share/sample-recording'
+        email = email_templates.render(str(data.get('subject') or '')[:1000], str(data.get('body') or '')[:20000],
+                                       values, url, str(data.get('passcode') or '')[:64])
+        return Response({**email, 'first_name': values['first_name']})
 
 
 class IntegrationRecordingEmailsView(IntegrationView):

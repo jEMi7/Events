@@ -3,6 +3,7 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import {
   BarChart3,
   CalendarDays,
+  FileText,
   Headset,
   LayoutDashboard,
   LogOut,
@@ -29,6 +30,7 @@ const NAV = [
   { to: "/people", label: "People", icon: Users, directorOnly: true },
   { to: "/callbacks", label: "Call backs", icon: PhoneCall },
   { to: "/reports", label: "Reports", icon: BarChart3, directorOnly: true },
+  { to: "/email-templates", label: "Email templates", icon: FileText, directorOnly: true },
   { to: "/admin", label: "Admin", icon: Settings, directorOnly: true },
 ] as const;
 
