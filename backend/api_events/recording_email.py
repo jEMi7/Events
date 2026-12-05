@@ -282,7 +282,7 @@ def apply_results(results):
         except ValueError:
             continue
         with transaction.atomic():
-            copy = RecordingEmailRecipient.objects.select_for_update().select_related('booking').filter(
+            copy = RecordingEmailRecipient.objects.select_for_update().filter(
                 pk=copy_id, status=RecordingEmailStatus.QUEUED).first()
             if copy is None:
                 continue
