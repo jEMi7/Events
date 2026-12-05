@@ -244,7 +244,7 @@ def row(template, uses=None):
 
 def listing():
     uses = {}
-    for template_id in RecordingEmailRecipient.objects.filter(template__isnull=False).exclude(status='failed').values_list('template_id', flat=True):
+    for template_id in RecordingEmailRecipient.objects.filter(template__isnull=False, is_test=False).exclude(status='failed').values_list('template_id', flat=True):
         uses[template_id] = uses.get(template_id, 0) + 1
     return [row(template, uses.get(template.pk, 0)) for template in EmailTemplate.objects.select_related('updated_by')]
 
@@ -295,7 +295,7 @@ def suggested(event):
     name = (event.event_name or '').lower()
     choice = {}
     for audience in EmailAudience.values:
-        last = (RecordingEmailRecipient.objects.filter(event=event, audience=audience, template__isnull=False)
+        last = (RecordingEmailRecipient.objects.filter(event=event, audience=audience, template__isnull=False, is_test=False)
                 .exclude(status='failed').order_by('-updated_at').values_list('template_id', flat=True).first())
         if last in by_id:
             choice[audience] = str(last)

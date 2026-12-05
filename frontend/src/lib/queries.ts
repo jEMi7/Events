@@ -235,6 +235,16 @@ export type RecordingEmailDraft = {
     recording_url: string;
     counts: Record<RecordingEmailStatus, number>;
   }[];
+  /** The latest test copies (Send a test), newest first; they count for nobody booked. */
+  tests: {
+    id: string;
+    address: string;
+    subject: string;
+    status: RecordingEmailStatus;
+    detail: string;
+    sent_at: string | null;
+    created_at: string;
+  }[];
 };
 
 export type EmailTemplate = {

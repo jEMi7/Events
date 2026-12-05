@@ -1342,6 +1342,51 @@ class RecordingEmailTests(TestCase):
         self.assertFalse(RecordingEmail.objects.exists())
         self.assertEqual(APIClient().post('/api/v1/integration/recording-emails/', {'results': []}, format='json').status_code, 403)
 
+    def send_test(self, **fields):
+        return self.client.post(self.url + 'test/', {
+            'address': 'Tester@Example.test', 'template': str(self.attended_template.pk),
+            'recording_url': 'https://us06web.zoom.us/rec/share/abc', 'passcode': 'x1', **fields}, format='json')
+
+    def test_a_test_goes_to_the_address_typed_and_counts_for_nobody(self):
+        # As the preview's person: their details fill the template, but the copy goes to the address typed.
+        response = self.send_test(booking_id=str(self.came.pk))
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual([(t['address'], t['status'], t['subject']) for t in response.data['tests']],
+                         [('tester@example.test', 'queued', 'Thanks, Came')])
+        self.assertEqual(response.data['batches'], [])
+        # Without a person: the sample person, with this event's own name.
+        self.assertEqual(self.send_test().status_code, 201)
+        sync = APIClient().post('/api/v1/integration/sync/', {}, format='json', **KEY).data['recording_emails']
+        self.assertEqual([item['address'] for item in sync], ['tester@example.test'] * 2)
+        by_name = {item['first_name']: item for item in sync}
+        self.assertIn('Thank you for attending Fully Funded PMP with AI.', by_name['Alex']['html'])
+        self.assertIn('Passcode: x1', by_name['Came']['html'])
+        results = [{'id': item['id'], 'status': 'sent'} for item in sync]
+        self.assertEqual(APIClient().post('/api/v1/integration/recording-emails/', {'results': results}, format='json',
+                                          **KEY).data, {'applied': 2})
+        # Nobody booked is marked as sent, nothing is logged on the booking, and the address can be tested again.
+        people = {person['email']: person for person in self.client.get(self.url).data['people']}
+        self.assertEqual((people['came@example.test']['status'], people['came@example.test']['can_send']), (None, True))
+        self.assertFalse(ActivityLog.objects.filter(action__startswith='recording_email').exists())
+        self.assertEqual(self.send_test().status_code, 201)
+        self.assertEqual(self.client.get(self.url).data['suggested']['attended'], str(self.attended_template.pk))
+        # The person can still be sent the real email.
+        self.assertEqual(self.send([(self.came, 'attended')]).data['queued'], 1)
+
+    def test_a_test_needs_an_address_link_and_a_ready_template(self):
+        self.assertEqual(self.send_test(address='not-an-email').status_code, 400)
+        self.assertEqual(self.send_test(recording_url='http://insecure.example').status_code, 400)
+        self.assertEqual(self.send_test(template='').status_code, 400)
+        other = Event.objects.create(master_event_key='other', event_name='Other')
+        stranger = Registration.objects.create(booking_key='s', event=other, person=self.came.person)
+        self.assertEqual(self.send_test(booking_id=str(stranger.pk)).status_code, 400)
+        self.attended_template.body = 'See [the form](ADD-LINK)'
+        self.attended_template.save()
+        self.assertEqual(self.send_test().status_code, 400)
+        self.assertFalse(RecordingEmail.objects.exists())
+        self.client.force_authenticate(self.agent)
+        self.assertEqual(self.send_test().status_code, 403)
+
     def test_attendance_export_has_only_the_attended_and_follows_later_links(self):
         zoom_attendance.apply_reports([{'event_id': str(self.event.pk), 'status': 'fetched', 'participants': [
             zoom_row_at('Came Along', 'came@example.test', '13:00:00', '14:00:00'),

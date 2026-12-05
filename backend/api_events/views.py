@@ -84,7 +84,7 @@ class EventViewSet(MasterViewSet):
         return scope.events(self.request.user, super().get_queryset())
 
     def get_permissions(self):
-        if self.action == 'recording_email':
+        if self.action in ('recording_email', 'recording_email_test'):
             return [Director()]
         return super().get_permissions()
 
@@ -98,6 +98,14 @@ class EventViewSet(MasterViewSet):
             queued = recording_email.queue(event, request.user, request.data)
             return Response({**recording_email.draft(event), 'queued': queued}, status=201)
         return Response(recording_email.draft(event))
+
+    @action(detail=True, methods=['post'], url_path='recording-email/test')
+    def recording_email_test(self, request, pk=None):
+        """Director only. POST {"address", "template", "recording_url", "passcode", "booking_id"?}: queue one test copy
+        of the template to the address typed, for the Communication Centre to send like the others."""
+        event = self.get_object()
+        copy = recording_email.queue_test(event, request.user, request.data)
+        return Response({**recording_email.draft(event), 'test_id': str(copy.pk)}, status=201)
 
     @action(detail=True, methods=['get'], url_path='attendance-export')
     def attendance_export(self, request, pk=None):

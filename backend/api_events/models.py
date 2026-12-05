@@ -404,11 +404,15 @@ class RecordingEmailStatus(models.TextChoices):
 
 
 class RecordingEmailRecipient(models.Model):
-    """One booked person's copy. The Communication Centre sends it from its mailbox and reports back."""
+    """One booked person's copy. The Communication Centre sends it from its mailbox and reports back.
+
+    ``is_test``: a test copy a director sent to an address they typed (recording_email.queue_test). It has its own
+    batch, a booking only when it was written for one of the booked (the preview's person), and it does not count as that address having been sent the recording."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     batch = models.ForeignKey(RecordingEmail, on_delete=models.PROTECT, related_name='recipients')
     event = models.ForeignKey(Event, on_delete=models.PROTECT, related_name='+')
-    booking = models.ForeignKey(Registration, on_delete=models.PROTECT, related_name='recording_emails')
+    booking = models.ForeignKey(Registration, on_delete=models.PROTECT, null=True, blank=True, related_name='recording_emails')
+    is_test = models.BooleanField(default=False)
     address = models.CharField(max_length=254)
     name = models.CharField(max_length=255, blank=True)
     status = models.CharField(max_length=10, choices=RecordingEmailStatus.choices, default=RecordingEmailStatus.QUEUED)
@@ -428,8 +432,10 @@ class RecordingEmailRecipient(models.Model):
         indexes = [models.Index(fields=['status'], name='recording_email_status_idx')]
         constraints = [
             models.CheckConstraint(condition=Q(status__in=RecordingEmailStatus.values), name='recording_email_status_valid'),
-            # Each address gets an event's recording once; a failed or record-only copy may be sent again.
-            models.UniqueConstraint(fields=['event', 'address'], condition=Q(status__in=['queued', 'sent']), name='recording_email_once'),
+            # Each address gets an event's recording once; a failed or record-only copy, or a test, may be sent again.
+            models.UniqueConstraint(fields=['event', 'address'], condition=Q(status__in=['queued', 'sent'], is_test=False),
+                                    name='recording_email_once'),
+            models.CheckConstraint(condition=Q(is_test=True) | Q(booking__isnull=False), name='recording_email_booked'),
         ]
 
 

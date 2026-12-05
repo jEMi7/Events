@@ -157,6 +157,32 @@ export function useSendRecordingEmail() {
   });
 }
 
+/** Director only: queue one test copy of a template to an address typed; sent like the others. */
+export function useSendTestRecordingEmail() {
+  const queryClient = useQueryClient();
+  const onError = useOnError();
+  return useMutation({
+    mutationFn: ({
+      eventId,
+      ...body
+    }: {
+      eventId: string;
+      address: string;
+      template: string;
+      recording_url: string;
+      passcode: string;
+      booking_id?: string;
+    }) => api<{ test_id: string }>(`events/${eventId}/recording-email/test/`, { method: "POST", body }),
+    onSuccess: (_result, { eventId, address }) => {
+      void queryClient.invalidateQueries({ queryKey: ["recording-email", eventId] });
+      toast.success(`Test email queued to ${address}`, {
+        description: "The Communication Centre sends it within about five minutes.",
+      });
+    },
+    onError,
+  });
+}
+
 /** Director only: link a Zoom joiner to a booking of the same event (or unlink with null); attendance is marked again. */
 export function useLinkZoomParticipant() {
   const invalidate = useInvalidate();

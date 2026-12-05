@@ -9,6 +9,8 @@
    Zoom recording link the Communication Centre found is filled in (it can be pasted or changed).
 2. Send (``queue``) renders each person's email from their group's template and saves it with one row per person,
    ``queued``. An address gets an event's recording once; a failed or record-only (dry run) copy can be sent again.
+   Send a test (``queue_test``) queues one template to an address the director types, the same way; it is kept
+   apart (``is_test``) and does not count as anyone having been sent the recording.
 3. Events holds no mail credentials. Each Communication Centre cycle takes the queued copies from the sync response
    (``to_send``), sends them from its Microsoft 365 mailbox (CALLCENTRE_MAIL_SENDER) in the college email layout,
    and posts each result to ``integration/recording-emails/`` (``apply_results``): sent, failed, or dry_run when its
@@ -32,6 +34,7 @@ from .worklist import INACTIVE_BOOKING_STATUSES
 from .zoom_attendance import SHORT_STAY_MINUTES, booking_seconds, minutes
 
 SEND_LIMIT = 60
+TESTS_SHOWN = 5
 UNKNOWN = 'unknown'
 # A copy in these states does not stop the address being sent the recording again.
 BLOCKS_NOTHING = (RecordingEmailStatus.FAILED, RecordingEmailStatus.DRY_RUN)
@@ -54,7 +57,7 @@ def _inactive(booking):
 def _last_copies(event):
     """address -> its latest copy for this event."""
     latest = {}
-    for copy in RecordingEmailRecipient.objects.filter(event=event).order_by('updated_at'):
+    for copy in RecordingEmailRecipient.objects.filter(event=event, is_test=False).order_by('updated_at'):
         latest[copy.address] = copy
     return latest
 
@@ -99,12 +102,18 @@ def draft(event):
         'id': str(batch.pk), 'created_at': batch.created_at.isoformat(), 'created_by': batch.created_by.full_name,
         'subject': batch.subject, 'recording_url': batch.recording_url,
         'counts': {status: batch.recipients.filter(status=status).count() for status in RecordingEmailStatus.values},
-    } for batch in event.recording_emails.select_related('created_by')]
+    } for batch in event.recording_emails.filter(recipients__is_test=False).distinct().select_related('created_by')]
+    tests = [{
+        'id': str(copy.pk), 'address': copy.address, 'subject': copy.subject, 'status': copy.status,
+        'detail': copy.detail, 'sent_at': copy.sent_at.isoformat() if copy.sent_at else None,
+        'created_at': copy.batch.created_at.isoformat(),
+    } for copy in RecordingEmailRecipient.objects.filter(event=event, is_test=True).select_related('batch')
+        .order_by('-batch__created_at')[:TESTS_SHOWN]]
     return {
         'recording_url': check.recording_url if check else '', 'passcode': check.recording_passcode if check else '',
         'short_minutes': SHORT_STAY_MINUTES,
         'templates': email_templates.options(), 'suggested': email_templates.suggested(event),
-        'people': people, 'batches': batches,
+        'people': people, 'batches': batches, 'tests': tests,
     }
 
 
@@ -192,6 +201,53 @@ def queue(event, actor, data):
     return len(seen)
 
 
+@transaction.atomic
+def queue_test(event, actor, data):
+    """Queue one test copy of a template to an address the director typed. Returns the copy.
+
+    ``data``: {"address", "template", "recording_url", "passcode", "booking_id" (optional: whose details fill the
+    template, as in the preview; a sample person otherwise)}."""
+    address = str(data.get('address') or '').strip().lower()
+    url = str(data.get('recording_url') or '').strip()
+    passcode = str(data.get('passcode') or '').strip()
+    errors = {}
+    if not address or len(address) > 254 or not _valid_email(address):
+        errors['address'] = 'Enter the email address to send the test to.'
+    try:
+        HTTPS(url)
+        if len(url) > 2048:
+            raise DjangoValidationError('too long')
+    except DjangoValidationError:
+        errors['recording_url'] = 'Enter the recording link, starting with https://'
+    if len(passcode) > 64:
+        errors['passcode'] = 'The passcode is too long.'
+    try:
+        template_id = str(uuid.UUID(str(data.get('template') or '')))
+    except ValueError:
+        errors['template'] = 'Choose the template to test.'
+    if errors:
+        raise ValidationError(errors)
+    template = email_templates.usable([template_id])[template_id]
+    booking = None
+    if data.get('booking_id'):
+        try:
+            booking = event.registrations.select_related('person').filter(pk=uuid.UUID(str(data['booking_id']))).first()
+        except ValueError:
+            booking = None
+        if booking is None:
+            raise ValidationError({'booking_id': 'That person is not booked on this event.'})
+    values = (email_templates.context(event, booking.person) if booking else
+              {**email_templates.context(), 'event_name': event.event_name, 'event_date': email_templates.event_date(event)})
+    email = email_templates.render(template.subject, template.body, values, url, passcode)
+    if email['problems']:
+        raise ValidationError({'template': f'"{template.name}" needs fixing first: {email["problems"][0]}'})
+    batch = RecordingEmail.objects.create(event=event, subject=f'Test: {template.name}'[:180], message='',
+                                          recording_url=url, passcode=passcode, created_by=actor)
+    return RecordingEmailRecipient.objects.create(
+        batch=batch, event=event, booking=booking, is_test=True, address=address, name='Test', audience=template.audience,
+        template=template, subject=email['subject'], message_text=email['text'], message_html=email['html'])
+
+
 def to_send(limit=SEND_LIMIT):
     """The queued copies, oldest first, with everything the Communication Centre needs to send each one."""
     rows = (RecordingEmailRecipient.objects.filter(status=RecordingEmailStatus.QUEUED)
@@ -207,7 +263,8 @@ def _outgoing(copy):
         # Templated: the email as rendered for this person. "message" (plain text) is what an older Communication
         # Centre sends; a current one sends "html", which holds the recording button and passcode.
         item.update({'subject': copy.subject, 'message': copy.message_text, 'html': copy.message_html,
-                     'first_name': email_templates.first_name(copy.booking.person)})
+                     'first_name': (email_templates.first_name(copy.booking.person) if copy.booking
+                                    else email_templates.SAMPLE['first_name'])})
     return item
 
 
@@ -234,7 +291,8 @@ def apply_results(results):
             sent_at = parse_instant(item['sent_at']) if isinstance(item.get('sent_at'), str) else None
             copy.sent_at = sent_at or (timezone.now() if copy.status == RecordingEmailStatus.SENT else None)
             copy.save()
-            services.log(copy.booking, None, f'recording_email_{copy.status}',
-                         {'batch_id': str(copy.batch_id), 'address': copy.address, 'detail': copy.detail})
+            if not copy.is_test:
+                services.log(copy.booking, None, f'recording_email_{copy.status}',
+                             {'batch_id': str(copy.batch_id), 'address': copy.address, 'detail': copy.detail})
         applied += 1
     return applied

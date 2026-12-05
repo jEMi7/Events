@@ -26,7 +26,7 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatDateTime } from "@/lib/domain";
-import { useSendRecordingEmail } from "@/lib/mutations";
+import { useSendRecordingEmail, useSendTestRecordingEmail } from "@/lib/mutations";
 import { useEmailTemplates, useRecordingEmail } from "@/lib/queries";
 import type {
   EmailAudience,
@@ -64,6 +64,97 @@ function PersonStatus({ person }: { person: RecordingEmailPerson }) {
   if (person.reason) return <SoftBadge tone="neutral">{person.reason}</SoftBadge>;
   if (person.cancelled) return <SoftBadge tone="neutral">Cancelled in Eventbrite</SoftBadge>;
   return null;
+}
+
+/** Send the email being previewed to an address typed, to check how it arrives. Counts for nobody booked. */
+function TestSend({
+  eventId,
+  draft,
+  group,
+  templateId,
+  bookingId,
+  url,
+  passcode,
+}: {
+  eventId: string;
+  draft: RecordingEmailDraft;
+  group: EmailAudience;
+  templateId?: string | undefined;
+  bookingId?: string | undefined;
+  url: string;
+  passcode: string;
+}) {
+  const send = useSendTestRecordingEmail();
+  const [address, setAddress] = useState("");
+  const template = draft.templates.find((option) => option.id === templateId);
+  const blocker = !template
+    ? `Choose a template for the ${group} to test it.`
+    : !template.ready
+      ? "This template needs fixing first."
+      : !url.trim()
+        ? "Add the recording link."
+        : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address.trim())
+          ? "Type the address to send the test to."
+          : "";
+  const submit = () => {
+    if (blocker || send.isPending || !template) return;
+    send.mutate({
+      eventId,
+      address: address.trim(),
+      template: template.id,
+      recording_url: url.trim(),
+      passcode: passcode.trim(),
+      ...(bookingId ? { booking_id: bookingId } : {}),
+    });
+  };
+  return (
+    <div className="space-y-2 rounded-xl border border-border p-3">
+      <Label htmlFor="recording-test-address">Send a test of the {group} email</Label>
+      <div className="flex gap-2">
+        <Input
+          id="recording-test-address"
+          type="email"
+          value={address}
+          placeholder="name@example.com"
+          autoComplete="off"
+          onChange={(event) => setAddress(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              submit();
+            }
+          }}
+        />
+        <Button variant="outline" disabled={Boolean(blocker) || send.isPending} onClick={submit}>
+          <Send className="size-4" />
+          {send.isPending ? "Sending…" : "Send test"}
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {address.trim() && blocker
+          ? blocker
+          : "Only this address gets it, exactly as previewed. Nobody booked is marked as sent."}
+      </p>
+      {draft.tests.length ? (
+        <ul className="space-y-1 text-xs">
+          {draft.tests.map((test) => (
+            <li key={test.id} className="flex flex-wrap items-center gap-2">
+              <SoftBadge tone={STATUS[test.status].tone}>
+                <span title={test.detail || undefined}>{STATUS[test.status].label}</span>
+              </SoftBadge>
+              <span className="text-foreground">{test.address}</span>
+              <span className="text-muted-foreground">
+                {test.subject} · {formatDateTime(test.sent_at ?? test.created_at)}
+              </span>
+              {test.status === "failed" && test.detail ? (
+                <span className="w-full text-destructive">{test.detail}</span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
 }
 
 type Mode = "attended" | "absent" | "both";
@@ -342,6 +433,15 @@ function Form({
               Choose a template for the {previewGroup} to see the email.
             </p>
           )}
+          <TestSend
+            eventId={eventId}
+            draft={draft}
+            group={previewGroup}
+            templateId={templates[previewGroup]}
+            bookingId={previewPerson?.booking_id}
+            url={url}
+            passcode={passcode}
+          />
         </div>
 
         <div className="flex min-h-0 flex-col gap-3">
@@ -449,7 +549,7 @@ function Form({
       <DialogFooter className="items-center gap-2 sm:justify-between">
         <p className="text-xs text-muted-foreground">
           {blocker ||
-            "Sent by the Communication Centre from its Microsoft 365 mailbox within about five minutes. Nobody gets the same recording twice."}
+            "Sent by the Communication Centre from the office mailbox within about five minutes. Nobody gets the same recording twice."}
         </p>
         <div className="flex gap-2">
           <Button variant="ghost" onClick={onDone}>
